@@ -80,6 +80,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -488,6 +489,13 @@ fun createCameraPhotoFile(context: Context): File {
   return File(dir, "shop_cam_${System.currentTimeMillis()}.jpg")
 }
 
+/** Standard timing for every page and menu change in the app. */
+const val HOMELY_ANIMATION_MILLIS = 220
+
+/**
+ * Bottom bar with the 5 daily pages and More. A page opened from More takes the centre place,
+ * highlighted, until another page is opened.
+ */
 @Composable
 fun HomelyBottomBar(
   currentDestination: AppDestination,
@@ -496,152 +504,109 @@ fun HomelyBottomBar(
   onSelectDestination: (AppDestination) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  Column(modifier = modifier.fillMaxWidth()) {
-    // Expansion menu revealing the remaining navigation options
-    AnimatedVisibility(
-      visible = isMoreExpanded,
-      enter = fadeIn() + slideInVertically { it / 2 },
-      exit = fadeOut() + slideOutVertically { it / 2 },
-    ) {
-      Surface(
-        tonalElevation = 0.dp,
-        shadowElevation = 8.dp,
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 8.dp),
+  val openModule = currentDestination.takeIf { !it.isPrimaryBottomBar }
+  var lastModule by remember { mutableStateOf(openModule) }
+  androidx.compose.runtime.LaunchedEffect(openModule) {
+    if (openModule != null) lastModule = openModule
+  }
+  val centreShare by androidx.compose.animation.core.animateFloatAsState(
+    targetValue = if (openModule != null) 1f else 0f,
+    animationSpec = androidx.compose.animation.core.tween(HOMELY_ANIMATION_MILLIS),
+    label = "centre_module",
+  )
+  val centreModule = openModule ?: lastModule
+
+  Surface(
+    tonalElevation = 0.dp,
+    shadowElevation = 8.dp,
+    color = MaterialTheme.colorScheme.surface,
+    modifier = modifier.fillMaxWidth(),
+  ) {
+    Column(modifier = Modifier.navigationBarsPadding()) {
+      HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+      AnimatedVisibility(
+        visible = isMoreExpanded,
+        enter = fadeIn(androidx.compose.animation.core.tween(HOMELY_ANIMATION_MILLIS)) +
+          androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(HOMELY_ANIMATION_MILLIS)),
+        exit = fadeOut(androidx.compose.animation.core.tween(HOMELY_ANIMATION_MILLIS)) +
+          androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(HOMELY_ANIMATION_MILLIS)),
       ) {
-        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+          Text(
+            text = "More Modules (${AppDestination.expandedMenuItems.size})",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 16.dp, top = 8.dp),
+          )
           Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
           ) {
-            Text(
-              text = "More Modules (${AppDestination.expandedMenuItems.size})",
-              style = MaterialTheme.typography.titleSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.padding(start = 4.dp),
-            )
-            Box(
-              modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .clip(CircleShape)
-                .clickable(onClick = onToggleMore),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Close more menu",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
+            AppDestination.expandedMenuItems.forEach { item ->
+              BottomNavSlot(
+                label = item.title,
+                icon = if (currentDestination == item) item.selectedIcon else item.unselectedIcon,
+                selected = currentDestination == item,
+                onClick = { onSelectDestination(item) },
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag(item.testTag),
               )
             }
           }
-          Spacer(modifier = Modifier.height(4.dp))
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            AppDestination.expandedMenuItems.forEach { item ->
-              val selected = currentDestination == item
-              Surface(
-                color = if (selected) {
-                  MaterialTheme.colorScheme.primaryContainer
-                } else {
-                  MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                  .weight(1f)
-                  .minimumInteractiveComponentSize()
-                  .clip(RoundedCornerShape(12.dp))
-                  .clickable { onSelectDestination(item) }
-                  .testTag(item.testTag),
-              ) {
-                Column(
-                  horizontalAlignment = Alignment.CenterHorizontally,
-                  verticalArrangement = Arrangement.Center,
-                  modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp),
-                ) {
-                  Icon(
-                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                    contentDescription = item.title,
-                    tint = if (selected) {
-                      MaterialTheme.colorScheme.primary
-                    } else {
-                      MaterialTheme.colorScheme.onSurface
-                    },
-                    modifier = Modifier.size(20.dp),
-                  )
-                  Spacer(modifier = Modifier.height(3.dp))
-                  Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    color = if (selected) {
-                      MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                      MaterialTheme.colorScheme.onSurface
-                    },
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                }
-              }
-            }
-          }
+          HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
         }
       }
-    }
-
-    // Bottom Navigation Bar: 5 primary buttons + More expansion drawer (10 total modules)
-    Surface(
-      tonalElevation = 0.dp,
-      shadowElevation = 8.dp,
-      color = MaterialTheme.colorScheme.surface,
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Column(modifier = Modifier.navigationBarsPadding()) {
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-          horizontalArrangement = Arrangement.SpaceEvenly,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          AppDestination.bottomBarPrimary.forEach { item ->
-            val selected = currentDestination == item && !isMoreExpanded
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        AppDestination.bottomBarPrimary.forEachIndexed { index, item ->
+          if (index == 3 && centreModule != null && centreShare > 0.02f) {
             BottomNavSlot(
-              label = item.title,
-              icon = if (selected) item.selectedIcon else item.unselectedIcon,
-              selected = selected,
-              onClick = { onSelectDestination(item) },
+              label = centreModule.title,
+              icon = centreModule.selectedIcon,
+              selected = true,
+              onClick = { onSelectDestination(centreModule) },
               modifier = Modifier
-                .weight(1f)
-                .testTag(item.testTag),
+                .weight(navSlotShare(centreModule.title) * centreShare)
+                .graphicsLayer { alpha = centreShare }
+                .testTag("nav_open_module"),
             )
           }
-
-          val isExpandedItemActive = !currentDestination.isPrimaryBottomBar
           BottomNavSlot(
-            label = "More",
-            icon = if (isMoreExpanded || isExpandedItemActive) Icons.Rounded.MoreVert else Icons.Outlined.MoreVert,
-            selected = isMoreExpanded || isExpandedItemActive,
-            badgeDot = isExpandedItemActive,
-            onClick = onToggleMore,
+            label = item.title,
+            icon = if (currentDestination == item) item.selectedIcon else item.unselectedIcon,
+            selected = currentDestination == item,
+            onClick = { onSelectDestination(item) },
             modifier = Modifier
-              .weight(0.85f)
-              .testTag("more_menu_button"),
+              .weight(navSlotShare(item.title))
+              .testTag(item.testTag),
           )
         }
+        BottomNavSlot(
+          label = "More",
+          icon = if (isMoreExpanded) Icons.Rounded.Close else Icons.Outlined.MoreVert,
+          selected = isMoreExpanded,
+          onClick = onToggleMore,
+          modifier = Modifier
+            .weight(navSlotShare("More"))
+            .testTag("more_menu_button"),
+        )
       }
     }
   }
+}
+
+/** Longer names get a little more room, so that no name is cut when 7 places are shown. */
+private fun navSlotShare(title: String): Float = when {
+  title.length <= 5 -> 0.88f
+  title.length <= 7 -> 1f
+  else -> 1.2f
 }
 
 @Composable
@@ -651,11 +616,21 @@ private fun BottomNavSlot(
   selected: Boolean,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
-  badgeDot: Boolean = false,
 ) {
+  val spec = androidx.compose.animation.core.tween<Color>(HOMELY_ANIMATION_MILLIS)
+  val pillColor by androidx.compose.animation.animateColorAsState(
+    targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+    animationSpec = spec,
+    label = "nav_pill",
+  )
+  val contentColor by androidx.compose.animation.animateColorAsState(
+    targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+    animationSpec = spec,
+    label = "nav_content",
+  )
   Column(
     modifier = modifier
-      .minimumInteractiveComponentSize()
+      .heightIn(min = 50.dp)
       .clip(RoundedCornerShape(12.dp))
       .clickable(onClick = onClick)
       .padding(vertical = 4.dp),
@@ -665,43 +640,25 @@ private fun BottomNavSlot(
     Box(
       modifier = Modifier
         .clip(RoundedCornerShape(14.dp))
-        .background(
-          if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
-        )
+        .background(pillColor)
         .padding(horizontal = 10.dp, vertical = 4.dp),
       contentAlignment = Alignment.Center,
     ) {
       Icon(
         imageVector = icon,
         contentDescription = label,
-        tint = if (selected) {
-          MaterialTheme.colorScheme.primary
-        } else {
-          MaterialTheme.colorScheme.onSurfaceVariant
-        },
+        tint = contentColor,
         modifier = Modifier.size(21.dp),
       )
-      if (badgeDot) {
-        Box(
-          modifier = Modifier
-            .align(Alignment.TopEnd)
-            .size(7.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primary)
-        )
-      }
     }
     Spacer(modifier = Modifier.height(2.dp))
     Text(
       text = label,
-      style = MaterialTheme.typography.labelMedium,
+      style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.5.sp),
       fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-      color = if (selected) {
-        MaterialTheme.colorScheme.primary
-      } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-      },
+      color = contentColor,
       maxLines = 1,
+      softWrap = false,
       overflow = TextOverflow.Ellipsis,
     )
   }

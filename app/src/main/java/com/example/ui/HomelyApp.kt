@@ -56,10 +56,16 @@ import com.example.data.remote.LaptopServerClient
 import com.example.data.repository.LocalTestRepository
 import com.example.data.repository.HomelyRepository
 import com.example.data.repository.SyncCoordinatorRepository
+import com.example.driver.DriverAccessManager
+import com.example.driver.DriverGate
+import com.example.driver.DriverModeChoice
+import com.example.driver.DriverOwnerSync
+import com.example.driver.LocalDriverAccessManager
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.auth.signOutUser
 import com.example.ui.components.AppDestination
+import com.example.ui.components.HOMELY_ANIMATION_MILLIS
 import com.example.ui.components.HomelyBottomBar
 import com.example.ui.components.HubSwitcherDialog
 import com.example.ui.components.isNetworkAvailable
@@ -118,10 +124,13 @@ fun HomelyApp(auth: FirebaseAuth = Firebase.auth) {
   val currentUser by authStateFlow.collectAsStateWithLifecycle(initialValue = auth.currentUser)
   var isTestModeBypass by rememberSaveable { mutableStateOf(false) }
   val user = currentUser
+  val appContext = LocalContext.current.applicationContext
 
   LaunchedEffect(user) {
     if (user != null) {
       isTestModeBypass = false
+    } else {
+      DriverModeChoice(appContext).clear()
     }
   }
 
@@ -143,13 +152,26 @@ fun HomelyApp(auth: FirebaseAuth = Firebase.auth) {
   } else {
     val authUser = user!!
     androidx.compose.runtime.key(authUser.uid) {
-      AuthenticatedAppShell(
-        currentUserId = authUser.uid,
-        userDisplayName = authUser.displayName ?: authUser.email ?: "",
-        userEmail = authUser.email ?: "",
-        isLocalTestMode = false,
-        onExitTestMode = {},
-      )
+      DriverGate(user = authUser) {
+        val driverManager = remember(authUser.uid) {
+          DriverAccessManager(
+            db = FirebaseFirestore.getInstance(appContext.getString(R.string.firestore_database_id)),
+            ownerId = authUser.uid,
+            ownerName = authUser.displayName ?: authUser.email ?: "",
+            ownerEmail = authUser.email ?: "",
+          )
+        }
+        DisposableEffect(driverManager) { onDispose { driverManager.close() } }
+        androidx.compose.runtime.CompositionLocalProvider(LocalDriverAccessManager provides driverManager) {
+          AuthenticatedAppShell(
+            currentUserId = authUser.uid,
+            userDisplayName = authUser.displayName ?: authUser.email ?: "",
+            userEmail = authUser.email ?: "",
+            isLocalTestMode = false,
+            onExitTestMode = {},
+          )
+        }
+      }
     }
   }
 }
@@ -344,9 +366,23 @@ private fun AuthenticatedAppShell(
   val supplierBillsList = (supplierBillsState as? UiState.Success)?.data.orEmpty()
   val suppliersList = (suppliersState as? UiState.Success)?.data.orEmpty()
 
+  DriverOwnerSync(
+    shops = shopsList,
+    orders = ordersList,
+    routes = routesList,
+    packed = packedOrderOverrides,
+    hub = activeHub,
+    ready = shopsState is UiState.Success && ordersState is UiState.Success,
+    applyResult = viewModel::applyDriverResult,
+  )
+
   NavHost(
     navController = navController,
     startDestination = ROUTE_MAIN,
+    enterTransition = { androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(HOMELY_ANIMATION_MILLIS)) },
+    exitTransition = { androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(HOMELY_ANIMATION_MILLIS)) },
+    popEnterTransition = { androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(HOMELY_ANIMATION_MILLIS)) },
+    popExitTransition = { androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(HOMELY_ANIMATION_MILLIS)) },
   ) {
     composable(ROUTE_MAIN) {
       Scaffold(
@@ -390,7 +426,17 @@ private fun AuthenticatedAppShell(
               }
             }
             else -> {
-              when (currentTab) {
+              androidx.compose.animation.AnimatedContent(
+                targetState = currentTab,
+                transitionSpec = {
+                  androidx.compose.animation.ContentTransform(
+                    targetContentEnter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(HOMELY_ANIMATION_MILLIS)),
+                    initialContentExit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(HOMELY_ANIMATION_MILLIS / 2)),
+                    sizeTransform = null,
+                  )
+                },
+                label = "page_change",
+              ) { shownTab -> when (shownTab) {
                 AppDestination.HOME -> HomeScreen(
                   shops = shopsList,
                   orders = ordersList,
@@ -715,7 +761,7 @@ private fun AuthenticatedAppShell(
                   activeHubName = activeHub.name,
                   onOpenHubSwitcher = { showHubSwitcher = true },
                 )
-              }
+              } }
             }
           }
         }

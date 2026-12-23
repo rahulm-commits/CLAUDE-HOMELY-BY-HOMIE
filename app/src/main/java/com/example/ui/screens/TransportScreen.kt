@@ -57,6 +57,7 @@ import com.example.data.model.RoutesCatalog
 import com.example.data.model.Shop
 import com.example.data.remote.NavigationRouteResult
 import com.example.data.remote.OsrmRoutingClient
+import com.example.ui.components.HomelyStickyControls
 import com.example.ui.components.StandardRouteDropdown
 import com.example.ui.components.fetchCurrentDeviceLocation
 import com.example.ui.components.hasLocationPermission
@@ -545,8 +546,8 @@ fun TransportScreen(
         .background(MaterialTheme.colorScheme.background),
     ) {
       LazyColumn(
-        contentPadding = PaddingValues(top = 0.dp, bottom = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
+        contentPadding = PaddingValues(top = 0.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
           .weight(1f)
           .fillMaxWidth()
@@ -618,32 +619,20 @@ fun TransportScreen(
         }
 
         stickyHeader(key = "transport_sticky_controls") {
-          Surface(
-            color = MaterialTheme.colorScheme.background,
-            shadowElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-              TransportSearchBar(
-                showSearch = showSearch,
-                searchQuery = searchQuery,
-                onSearchQueryChange = { searchQuery = it },
-              )
-              Box(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(horizontal = 12.dp, vertical = 4.dp),
-              ) {
-                StopFilterChipsRow(
-                  selectedFilter = selectedFilter,
-                  totalCount = planState.totalStops,
-                  pendingCount = planState.pendingCount,
-                  completedCount = planState.completedCount,
-                  onSelectFilter = { selectedFilter = it },
-                )
-              }
-              HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-            }
+          HomelyStickyControls {
+            TransportSearchBar(
+              showSearch = showSearch,
+              searchQuery = searchQuery,
+              onSearchQueryChange = { searchQuery = it },
+              barModifier = Modifier,
+            )
+            StopFilterChipsRow(
+              selectedFilter = selectedFilter,
+              totalCount = planState.totalStops,
+              pendingCount = planState.pendingCount,
+              completedCount = planState.completedCount,
+              onSelectFilter = { selectedFilter = it },
+            )
           }
         }
 

@@ -45,6 +45,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,14 +82,14 @@ fun HomelyHeaderIconButton(
     Surface(
       color = containerColor,
       shape = CircleShape,
-      modifier = Modifier.size(36.dp),
+      modifier = Modifier.size(34.dp),
     ) {
       Box(contentAlignment = Alignment.Center) {
         Icon(
           imageVector = icon,
           contentDescription = contentDescription,
           tint = tint,
-          modifier = Modifier.size(19.dp),
+          modifier = Modifier.size(18.dp),
         )
       }
     }
@@ -205,21 +209,23 @@ fun HomelyModuleTopBar(
   syncIcon: ImageVector = Icons.Rounded.Sync,
   syncPillLabel: String? = null,
   syncHealthy: Boolean = false,
-  showBottomDivider: Boolean = true,
+  showBottomDivider: Boolean = false,
   extraActions: @Composable RowScope.() -> Unit = {},
   bottomContent: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
+  // One slim row. The bottom bar already names the page, so the title is kept for screen readers only.
   Surface(
-    color = MaterialTheme.colorScheme.surface,
+    color = MaterialTheme.colorScheme.background,
     tonalElevation = 0.dp,
-    shadowElevation = 2.dp,
+    shadowElevation = 0.dp,
     modifier = modifier.fillMaxWidth(),
   ) {
     Column(modifier = Modifier.fillMaxWidth()) {
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 12.dp, vertical = 4.dp),
+          .heightIn(min = 48.dp)
+          .padding(start = 12.dp, end = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
@@ -232,34 +238,37 @@ fun HomelyModuleTopBar(
           if (!eyebrow.isNullOrBlank()) {
             Text(
               text = eyebrow,
-              style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 10.sp,
-                letterSpacing = 0.7.sp,
-              ),
+              style = MaterialTheme.typography.labelSmall,
               fontWeight = FontWeight.Bold,
               color = MaterialTheme.colorScheme.primary,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )
           }
-          Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          if (!hubName.isNullOrBlank() || !subtitle.isNullOrBlank()) {
+          if (hubName.isNullOrBlank() && subtitle.isNullOrBlank()) {
+            Text(
+              text = title,
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          } else {
             Row(
-              modifier = Modifier.fillMaxWidth(),
+              modifier = Modifier
+                .fillMaxWidth()
+                .semantics {
+                  heading()
+                  text = AnnotatedString(title)
+                },
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(5.dp),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
               if (!hubName.isNullOrBlank()) {
                 Surface(
                   color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                  shape = RoundedCornerShape(6.dp),
+                  shape = RoundedCornerShape(999.dp),
                   modifier = Modifier
                     .then(
                       if (!subtitle.isNullOrBlank()) {
@@ -268,7 +277,7 @@ fun HomelyModuleTopBar(
                         Modifier.weight(1f, fill = false)
                       }
                     )
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(999.dp))
                     .then(if (hubTestTag != null) Modifier.testTag(hubTestTag) else Modifier)
                     .then(
                       if (onHubClick != null) {
@@ -279,19 +288,19 @@ fun HomelyModuleTopBar(
                     ),
                 ) {
                   Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                   ) {
                     Icon(
                       imageVector = Icons.Rounded.LocationOn,
                       contentDescription = "Active location",
                       tint = MaterialTheme.colorScheme.primary,
-                      modifier = Modifier.size(11.dp),
+                      modifier = Modifier.size(13.dp),
                     )
                     Text(
                       text = hubName,
-                      style = MaterialTheme.typography.labelSmall,
+                      style = MaterialTheme.typography.labelMedium,
                       fontWeight = FontWeight.SemiBold,
                       color = MaterialTheme.colorScheme.primary,
                       maxLines = 1,
@@ -303,7 +312,7 @@ fun HomelyModuleTopBar(
               if (!subtitle.isNullOrBlank()) {
                 Text(
                   text = subtitle,
-                  style = MaterialTheme.typography.labelSmall,
+                  style = MaterialTheme.typography.labelMedium,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
@@ -316,7 +325,6 @@ fun HomelyModuleTopBar(
 
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
           extraActions()
 
@@ -352,14 +360,27 @@ fun HomelyModuleTopBar(
 
           if (onSyncClick != null) {
             if (syncPillLabel != null) {
-              HomelyHeaderSyncPill(
-                label = syncPillLabel,
-                onClick = onSyncClick,
+              // Small icon only: green = synced, amber with a number = waiting to upload.
+              val isAlert = pendingSyncCount > 0 || (!syncHealthy && syncPillLabel.contains("Offline", ignoreCase = true))
+              HomelyHeaderIconButton(
                 icon = syncIcon,
                 contentDescription = syncContentDescription,
-                isAlertState = pendingSyncCount > 0 || (!syncHealthy && syncPillLabel.contains("Offline", ignoreCase = true)),
-                isHealthyState = syncHealthy && pendingSyncCount == 0,
-                modifier = if (syncTestTag != null) Modifier.testTag(syncTestTag) else Modifier,
+                onClick = onSyncClick,
+                containerColor = when {
+                  isAlert -> MaterialTheme.semanticColors.warningContainer
+                  syncHealthy -> MaterialTheme.semanticColors.successContainer
+                  else -> MaterialTheme.colorScheme.primaryContainer
+                },
+                tint = when {
+                  isAlert -> MaterialTheme.semanticColors.warning
+                  syncHealthy -> MaterialTheme.semanticColors.success
+                  else -> MaterialTheme.colorScheme.primary
+                },
+                badgeCount = pendingSyncCount,
+                badgeColor = MaterialTheme.semanticColors.warning,
+                modifier = Modifier
+                  .then(if (syncTestTag != null) Modifier.testTag(syncTestTag) else Modifier)
+                  .semantics { text = AnnotatedString(syncPillLabel) },
               )
             } else {
               HomelyHeaderIconButton(
@@ -389,8 +410,8 @@ fun HomelyModuleTopBar(
         Column(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
-          verticalArrangement = Arrangement.spacedBy(5.dp),
+            .padding(horizontal = 12.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
           content = bottomContent,
         )
       }
@@ -625,5 +646,27 @@ fun StandardEmptyStateCard(
         }
       }
     }
+  }
+}
+
+/**
+ * Search and filter area that stays at the top while a list scrolls.
+ * All pages use it, so the side margins and gaps are the same everywhere.
+ */
+@Composable
+fun HomelyStickyControls(content: @Composable ColumnScope.() -> Unit) {
+  Surface(
+    color = MaterialTheme.colorScheme.background,
+    tonalElevation = 0.dp,
+    shadowElevation = 0.dp,
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 12.dp, vertical = 4.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+      content = content,
+    )
   }
 }

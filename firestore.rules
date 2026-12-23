@@ -496,5 +496,80 @@ service cloud.firestore {
         ]);
       allow delete: if isOwner(userId) && isValidId(routeId);
     }
+
+    // ---- Driver access: one vehicle allocated to one verified Google email ----
+    function myEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+        request.auth.token.email is string &&
+        request.auth.token.email_verified == true;
+    }
+
+    function driverAccessPath(ownerId) {
+      return /databases/$(database)/documents/driverAccess/$(ownerId + '__' + myEmail());
+    }
+
+    function isDriverOf(ownerId, routeId) {
+      return hasVerifiedEmail() &&
+        exists(driverAccessPath(ownerId)) &&
+        get(driverAccessPath(ownerId)).data.active == true &&
+        get(driverAccessPath(ownerId)).data.ownerId == ownerId &&
+        get(driverAccessPath(ownerId)).data.routeId == routeId;
+    }
+
+    function isValidDriverAccess(data) {
+      return data.keys().hasAll(['ownerId', 'email', 'routeId', 'vehicle', 'active', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'ownerId', 'ownerName', 'ownerEmail', 'email', 'driverName',
+          'routeId', 'routeName', 'vehicle', 'hubId', 'active', 'updatedAt'
+        ]) &&
+        data.email is string && data.email.size() >= 6 && data.email.size() <= 120 &&
+        data.email == data.email.lower() &&
+        data.routeId is string && data.routeId.size() >= 1 && data.routeId.size() <= 128 &&
+        data.vehicle is string && data.vehicle.size() <= 200 &&
+        data.active is bool &&
+        data.updatedAt == request.time &&
+        isOptionalString(data, 'ownerName', 120) &&
+        isOptionalString(data, 'ownerEmail', 120) &&
+        isOptionalString(data, 'driverName', 120) &&
+        isOptionalString(data, 'routeName', 160) &&
+        isOptionalString(data, 'hubId', 64);
+    }
+
+    match /driverAccess/{accessId} {
+      allow read: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid ||
+        (hasVerifiedEmail() && resource.data.email == myEmail())
+      );
+      allow create: if isSignedIn() &&
+        incoming().ownerId == request.auth.uid &&
+        isValidDriverAccess(incoming()) &&
+        accessId == request.auth.uid + '__' + incoming().email;
+      allow update: if isSignedIn() &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().email == existing().email &&
+        isValidDriverAccess(incoming());
+      allow delete: if isSignedIn() && existing().ownerId == request.auth.uid;
+    }
+
+    match /driverTrips/{ownerId}/routes/{routeId}/stops/{orderId} {
+      allow read: if isOwner(ownerId) || isDriverOf(ownerId, routeId);
+      allow create, delete: if isOwner(ownerId);
+      allow update: if isOwner(ownerId) || (
+        isDriverOf(ownerId, routeId) &&
+        existing().status in ['pending', 'confirmed'] &&
+        incoming().status in ['delivered', 'rejected'] &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'driverNote', 'driverEmail', 'driverUpdatedAt'
+        ]) &&
+        incoming().driverEmail == myEmail() &&
+        incoming().driverUpdatedAt == request.time &&
+        incoming().driverNote is string && incoming().driverNote.size() <= 300
+      );
+    }
   }
 }

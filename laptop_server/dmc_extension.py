@@ -43,7 +43,46 @@ TABLE_MAP = {
     "payments": "payments",
     "supplierBills": "supplier_bills",
     "suppliers": "suppliers",
+    "stocks": "stocks",
 }
+
+# Fields added after the first release. They are added to existing databases on start,
+# and are only changed when a phone sends them, so an older app cannot erase them.
+EXTRA_FIELDS = {
+    "shops": {"hubId": "TEXT DEFAULT ''"},
+    "orders": {"hubId": "TEXT DEFAULT ''"},
+    "routes": {"hubId": "TEXT DEFAULT ''"},
+    "products": {"hubId": "TEXT DEFAULT ''"},
+    "supplier_bills": {"hubId": "TEXT DEFAULT ''"},
+    "payments": {
+        "hubId": "TEXT DEFAULT ''",
+        "contactName": "TEXT DEFAULT ''",
+        "phone": "TEXT DEFAULT ''",
+        "recordedBy": "TEXT DEFAULT ''",
+    },
+    "suppliers": {
+        "hubId": "TEXT DEFAULT ''",
+        "latitude": "REAL DEFAULT 0.0",
+        "longitude": "REAL DEFAULT 0.0",
+        "kycVerified": "INTEGER DEFAULT 1",
+    },
+}
+# Tables with one simple column list: name -> (column, SQL type, default).
+SIMPLE_TABLES = {
+    "stocks": (
+        ("userId", "TEXT", ""), ("hubId", "TEXT", ""), ("productCode", "TEXT", ""),
+        ("productName", "TEXT", ""), ("packSize", "TEXT", ""), ("category", "TEXT", ""),
+        ("quantity", "INTEGER", 0), ("minThreshold", "INTEGER", 30),
+        ("unitPrice", "REAL", 0.0), ("updatedAtMillis", "INTEGER", 0),
+    ),
+    "hubs": (
+        ("name", "TEXT", ""), ("code", "TEXT", ""), ("city", "TEXT", ""), ("state", "TEXT", ""),
+        ("address", "TEXT", ""), ("latitude", "REAL", 0.0), ("longitude", "REAL", 0.0),
+        ("isDefault", "INTEGER", 0), ("updatedAtMillis", "INTEGER", 0),
+    ),
+}
+BOOLEAN_FIELDS = ("isActive", "hasVariants", "kycVerified", "isDefault")
+_SQL_CASTS = {"TEXT": str, "INTEGER": int, "REAL": float}
 
 FOLDER_FULL = "Full_Backups"
 FOLDER_SELECTIVE = "Selective_Exports"
@@ -240,6 +279,53 @@ def append_audit_log(
     }
 
 
+def ensure_extra_schema(conn: sqlite3.Connection):
+    for table, fields in EXTRA_FIELDS.items():
+        have = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        for name, sql_type in fields.items():
+            if name not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}")
+    for table, columns in SIMPLE_TABLES.items():
+        body = ", ".join(f"{name} {sql_type}" for name, sql_type, _ in columns)
+        conn.execute(f"CREATE TABLE IF NOT EXISTS {table} (id TEXT PRIMARY KEY, {body})")
+
+
+def save_extra_fields(conn: sqlite3.Connection, table: str, record_id: str, data: dict):
+    for name, sql_type in EXTRA_FIELDS.get(table, {}).items():
+        if data.get(name) is not None:
+            value = _SQL_CASTS[sql_type.split()[0]](data[name])
+            conn.execute(f"UPDATE {table} SET {name} = ? WHERE id = ?", (value, record_id))
+
+
+def upsert_simple(conn: sqlite3.Connection, table: str, data: dict) -> str:
+    record_id = str(data.get("id") or data.get("productCode") or data.get("code") or "").strip()
+    if not record_id:
+        raise ValueError(f"{table} record has no id")
+    columns = SIMPLE_TABLES[table]
+    values = [_SQL_CASTS[t](default if data.get(name) is None else data[name]) for name, t, default in columns]
+    names = [name for name, _, _ in columns]
+    conn.execute(
+        f"INSERT INTO {table} (id, {', '.join(names)}) VALUES ({', '.join('?' * (len(names) + 1))}) "
+        f"ON CONFLICT(id) DO UPDATE SET {', '.join(f'{n}=excluded.{n}' for n in names)}",
+        [record_id, *values],
+    )
+    return record_id
+
+
+def decode_booleans(rows: list) -> list:
+    """The phone app needs real true/false values, not SQLite's 1/0."""
+    for row in rows:
+        for name in BOOLEAN_FIELDS:
+            if name in row and row[name] is not None:
+                row[name] = bool(row[name])
+    return rows
+
+
+def read_table(conn: sqlite3.Connection, table: str) -> list:
+    conn.row_factory = _dict_factory
+    return decode_booleans(conn.execute(f"SELECT * FROM {table} ORDER BY updatedAtMillis DESC").fetchall())
+
+
 def _decode_route_row(r: dict) -> dict:
     row = dict(r)
     raw = row.get("stopOrderIds", "[]")
@@ -260,15 +346,16 @@ def _read_server_tables(db_path: str) -> dict:
         routes = [_decode_route_row(r) for r in conn.execute("SELECT * FROM routes ORDER BY colorIndex ASC, id ASC").fetchall()]
         shops = conn.execute("SELECT * FROM shops ORDER BY updatedAtMillis DESC").fetchall()
         orders = conn.execute("SELECT * FROM orders ORDER BY updatedAtMillis DESC").fetchall()
-        products = conn.execute("SELECT * FROM products ORDER BY updatedAtMillis DESC").fetchall()
+        products = read_table(conn, "products")
         payments = conn.execute("SELECT * FROM payments ORDER BY updatedAtMillis DESC").fetchall()
         supplier_bills = conn.execute("SELECT * FROM supplier_bills ORDER BY updatedAtMillis DESC").fetchall()
-        suppliers = conn.execute("SELECT * FROM suppliers ORDER BY updatedAtMillis DESC").fetchall()
+        suppliers = read_table(conn, "suppliers")
+        stocks = read_table(conn, "stocks")
     return {
         "routes": routes,
         "shops": shops,
         "orders": orders,
-        "stocks": [],
+        "stocks": stocks,
         "products": products,
         "payments": payments,
         "supplierBills": supplier_bills,
@@ -475,6 +562,8 @@ def create_structured_backup(
         # Recompute checksum over raw CSV bytes for CSV exports
         checksum = compute_sha256_bytes(raw_bytes)
     else:
+        with sqlite3.connect(db_path) as conn:
+            hubs = read_table(conn, "hubs")
         envelope = {
             "schemaVersion": 1,
             "app": "Homely by Homie",
@@ -489,6 +578,7 @@ def create_structured_backup(
             "counts": counts,
             "totalRecords": total_records,
             "data": data_section,
+            "hubs": hubs,
         }
         raw_bytes = json.dumps(envelope, indent=2, ensure_ascii=False).encode("utf-8")
 
@@ -827,6 +917,14 @@ def compare_local_against_server(
 
 
 def _upsert_record(conn: sqlite3.Connection, entity: str, data: dict):
+    if entity == "stocks":
+        upsert_simple(conn, "stocks", data)
+        return
+    _upsert_core_record(conn, entity, data)
+    save_extra_fields(conn, TABLE_MAP[entity], _record_key(entity, data), data)
+
+
+def _upsert_core_record(conn: sqlite3.Connection, entity: str, data: dict):
     now_ms = int(data.get("updatedAtMillis") or int(time.time() * 1000))
     if entity == "shops":
         rid = str(data.get("id") or data.get("shopCode") or f"shop_{now_ms}")
@@ -934,7 +1032,7 @@ def _upsert_record(conn: sqlite3.Connection, entity: str, data: dict):
                 data.get("sellingUnit", "Pouch / Packet"), data.get("casePack", ""),
                 data.get("packSize", ""), float(data.get("wholesalePrice", 0.0) or 0.0),
                 float(data.get("mrp", 0.0) or 0.0), int(data.get("stockQuantity", 0) or 0),
-                int(data.get("minThreshold", 30) or 30), data.get("photoUri", ""),
+                int(30 if data.get("minThreshold") is None else data["minThreshold"]), data.get("photoUri", ""),
                 data.get("notes", ""), data.get("status", "active"), int(data.get("salesVelocity", 0) or 0),
                 1 if data.get("hasVariants", False) else 0, data.get("variantsJson", ""),
                 data.get("addedDate", ""), now_ms,
@@ -1091,6 +1189,9 @@ def execute_safe_restore(
                 _upsert_record(conn, ent, row)
                 applied += 1
                 restored_keys.append((ent, k))
+        for hub in target_payload.get("hubs") or []:
+            if isinstance(hub, dict) and hub.get("id"):
+                upsert_simple(conn, "hubs", hub)
         conn.commit()
 
     # Verify restored records exist in SQLite

@@ -24,6 +24,8 @@ Features:
     GET    /api/export.csv
     GET    /api/export.json
 - Built-in Web Dashboard at http://localhost:8787/
+- Password protected: the password is kept in server_password.txt inside DATA_DIR
+  (created automatically on first start). Change it with change_password.bat.
 """
 
 import argparse
@@ -46,6 +48,11 @@ try:
     import dmc_extension
 except ImportError:
     dmc_extension = None
+
+try:
+    import records_extension
+except ImportError:
+    records_extension = None
 
 DEFAULT_WINDOWS_DIR = r"D:\IDEAS AND PLANS\1 BANANA CHIPS\LOCAL SERVER"
 PORT = int(os.environ.get("HOMELY_PORT") or os.environ.get("SNACKROUTE_PORT", "8787"))
@@ -317,9 +324,14 @@ def init_db():
             )
             """
         )
+        if dmc_extension is not None:
+            dmc_extension.ensure_extra_schema(conn)
         conn.commit()
     if dmc_extension is not None:
         dmc_extension.init_dmc_db(DB_PATH, DATA_DIR)
+        if records_extension is not None:
+            with sqlite3.connect(DB_PATH) as conn:
+                records_extension.init_records(conn)
     write_snapshots()
 
 
@@ -337,6 +349,10 @@ def decode_route_row(r):
     return row
 
 
+def decode_booleans(rows):
+    return dmc_extension.decode_booleans(rows) if dmc_extension is not None else rows
+
+
 def collect_all_data_dict():
     with sqlite3.connect(DB_PATH) as conn:
         conn.row_factory = dict_factory
@@ -346,7 +362,10 @@ def collect_all_data_dict():
         products = conn.execute("SELECT * FROM products ORDER BY updatedAtMillis DESC").fetchall()
         payments = conn.execute("SELECT * FROM payments ORDER BY updatedAtMillis DESC").fetchall()
         supplier_bills = conn.execute("SELECT * FROM supplier_bills ORDER BY updatedAtMillis DESC").fetchall()
-        suppliers = conn.execute("SELECT * FROM suppliers ORDER BY updatedAtMillis DESC").fetchall()
+        suppliers = decode_booleans(conn.execute("SELECT * FROM suppliers ORDER BY updatedAtMillis DESC").fetchall())
+        decode_booleans(products)
+        stocks = dmc_extension.read_table(conn, "stocks") if dmc_extension is not None else []
+        hubs = dmc_extension.read_table(conn, "hubs") if dmc_extension is not None else []
     return {
         "updatedAtMillis": int(time.time() * 1000),
         "exportedAt": datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -358,11 +377,27 @@ def collect_all_data_dict():
         "payments": payments,
         "supplierBills": supplier_bills,
         "suppliers": suppliers,
+        "stocks": stocks,
+        "hubs": hubs,
     }
+
+
+def update_records():
+    """Log shop and order changes, then refresh the Excel files in the background."""
+    if records_extension is None or dmc_extension is None:
+        return
+    try:
+        with sqlite3.connect(DB_PATH, timeout=20) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            records_extension.reconcile(conn)
+        records_extension.mark_changed()
+    except Exception as exc:
+        print(f"[Records] Could not log this change, will retry on the next one: {exc}")
 
 
 def write_snapshots():
     """Keep human-readable JSON & CSV backups synced inside DATA_DIR on every update."""
+    update_records()
     try:
         snapshot = collect_all_data_dict()
         shops = snapshot["shops"]
@@ -400,6 +435,7 @@ def create_timestamped_backup():
         "payments": len(snapshot["payments"]),
         "supplierBills": len(snapshot["supplierBills"]),
         "suppliers": len(snapshot["suppliers"]),
+        "stocks": len(snapshot["stocks"]),
     }
     return {"ok": True, "backupFile": backup_path, "counts": counts}
 
@@ -892,7 +928,7 @@ class HomelyHandler(BaseHTTPRequestHandler):
                 self._send_json(200, rows)
             elif path == "/api/products":
                 rows = conn.execute("SELECT * FROM products ORDER BY updatedAtMillis DESC").fetchall()
-                self._send_json(200, rows)
+                self._send_json(200, decode_booleans(rows))
             elif path == "/api/payments":
                 rows = conn.execute("SELECT * FROM payments ORDER BY updatedAtMillis DESC").fetchall()
                 self._send_json(200, rows)
@@ -901,7 +937,9 @@ class HomelyHandler(BaseHTTPRequestHandler):
                 self._send_json(200, rows)
             elif path == "/api/suppliers":
                 rows = conn.execute("SELECT * FROM suppliers ORDER BY updatedAtMillis DESC").fetchall()
-                self._send_json(200, rows)
+                self._send_json(200, decode_booleans(rows))
+            elif path in ("/api/stocks", "/api/hubs") and dmc_extension is not None:
+                self._send_json(200, dmc_extension.read_table(conn, path.rsplit("/", 1)[1]))
             elif path == "/api/export.json":
                 self._send_json(200, collect_all_data_dict())
             elif path == "/api/export.csv":
@@ -1003,6 +1041,8 @@ class HomelyHandler(BaseHTTPRequestHandler):
                         int(data.get("updatedAtMillis", int(time.time() * 1000)) or 0),
                     ),
                 )
+                if dmc_extension is not None:
+                    dmc_extension.save_extra_fields(conn, "shops", shop_id, data)
                 conn.commit()
                 write_snapshots()
                 self._send_json(200, {"ok": True, "id": shop_id})
@@ -1045,6 +1085,8 @@ class HomelyHandler(BaseHTTPRequestHandler):
                         int(data.get("updatedAtMillis", int(time.time() * 1000)) or 0),
                     ),
                 )
+                if dmc_extension is not None:
+                    dmc_extension.save_extra_fields(conn, "orders", order_id, data)
                 conn.commit()
                 write_snapshots()
                 self._send_json(200, {"ok": True, "id": order_id})
@@ -1086,6 +1128,8 @@ class HomelyHandler(BaseHTTPRequestHandler):
                         int(data.get("updatedAtMillis", int(time.time() * 1000)) or 0),
                     ),
                 )
+                if dmc_extension is not None:
+                    dmc_extension.save_extra_fields(conn, "routes", route_id, data)
                 conn.commit()
                 write_snapshots()
                 self._send_json(200, {"ok": True, "id": route_id})
@@ -1140,7 +1184,7 @@ class HomelyHandler(BaseHTTPRequestHandler):
                         float(data.get("wholesalePrice", 0.0) or 0.0),
                         float(data.get("mrp", 0.0) or 0.0),
                         int(data.get("stockQuantity", 0) or 0),
-                        int(data.get("minThreshold", 30) or 30),
+                        int(30 if data.get("minThreshold") is None else data["minThreshold"]),
                         data.get("photoUri", ""),
                         data.get("notes", ""),
                         data.get("status", "active"),
@@ -1151,6 +1195,8 @@ class HomelyHandler(BaseHTTPRequestHandler):
                         int(data.get("updatedAtMillis", int(time.time() * 1000)) or 0),
                     ),
                 )
+                if dmc_extension is not None:
+                    dmc_extension.save_extra_fields(conn, "products", prod_id, data)
                 conn.commit()
                 write_snapshots()
                 self._send_json(200, {"ok": True, "id": prod_id})
@@ -1194,6 +1240,8 @@ class HomelyHandler(BaseHTTPRequestHandler):
                         int(data.get("updatedAtMillis", int(time.time() * 1000)) or 0),
                     ),
                 )
+                if dmc_extension is not None:
+                    dmc_extension.save_extra_fields(conn, "payments", pay_id, data)
                 conn.commit()
                 write_snapshots()
                 self._send_json(200, {"ok": True, "id": pay_id})
@@ -1242,6 +1290,8 @@ class HomelyHandler(BaseHTTPRequestHandler):
                         int(data.get("updatedAtMillis", int(time.time() * 1000)) or 0),
                     ),
                 )
+                if dmc_extension is not None:
+                    dmc_extension.save_extra_fields(conn, "supplier_bills", bill_id, data)
                 conn.commit()
                 write_snapshots()
                 self._send_json(200, {"ok": True, "id": bill_id})
@@ -1305,9 +1355,20 @@ class HomelyHandler(BaseHTTPRequestHandler):
                         int(data.get("updatedAtMillis", int(time.time() * 1000)) or 0),
                     ),
                 )
+                if dmc_extension is not None:
+                    dmc_extension.save_extra_fields(conn, "suppliers", sup_id, data)
                 conn.commit()
                 write_snapshots()
                 self._send_json(200, {"ok": True, "id": sup_id})
+            elif path in ("/api/stocks", "/api/hubs") and dmc_extension is not None:
+                try:
+                    record_id = dmc_extension.upsert_simple(conn, path.rsplit("/", 1)[1], data)
+                except (TypeError, ValueError) as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                    return
+                conn.commit()
+                write_snapshots()
+                self._send_json(200, {"ok": True, "id": record_id})
             else:
                 self._send_json(404, {"ok": False, "error": "Not found"})
 
@@ -1354,6 +1415,8 @@ def main():
     init_db()
     if dmc_extension is not None:
         dmc_extension.start_auto_backup_scheduler(DB_PATH, DATA_DIR)
+        if records_extension is not None:
+            records_extension.start_writer(DB_PATH, DATA_DIR)
     server = ThreadingHTTPServer(("0.0.0.0", PORT), HomelyHandler)
     ips = get_lan_ips()
     print("=" * 64)
@@ -1361,6 +1424,8 @@ def main():
     print(f"  Storage Folder : {DATA_DIR}")
     print(f"  SQLite Database: {DB_PATH}")
     print(f"  JSON Snapshot  : {JSON_SNAPSHOT_PATH}")
+    if records_extension is not None:
+        print(f"  Excel Records  : {os.path.join(DATA_DIR, records_extension.ROOT_FOLDER)}")
     print(f"  Web Dashboard  : http://localhost:{PORT}")
     print(f"  Data Mgmt Ctr  : http://localhost:{PORT}/dmc")
     for ip in ips:

@@ -89,6 +89,7 @@ import com.example.data.model.Shop
 import com.example.data.model.ShopStatus
 import com.example.ui.components.HomelyHeaderIconButton
 import com.example.ui.components.HomelyModuleTopBar
+import com.example.ui.components.HomelyStickyControls
 import com.example.ui.components.StandardCompactSearchBar
 import com.example.ui.components.StandardEmptyStateCard
 import com.example.ui.components.StandardFilterChip
@@ -182,8 +183,8 @@ fun OrderScreen(
       .fillMaxSize()
       .background(MaterialTheme.colorScheme.background)
       .testTag("order_main_list"),
-    contentPadding = PaddingValues(bottom = 14.dp),
-    verticalArrangement = Arrangement.spacedBy(6.dp),
+    contentPadding = PaddingValues(bottom = 16.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     // Scrollable Top Header + Route Filter
     item(key = "order_top_widgets") {
@@ -219,17 +220,7 @@ fun OrderScreen(
 
     // Sticky Search Bar + Section Toggle Tabs
     stickyHeader(key = "order_sticky_controls") {
-      Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
-        shadowElevation = 2.dp,
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-          Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
+      HomelyStickyControls {
             StandardCompactSearchBar(
               query = searchQuery,
               onQueryChange = { searchQuery = it },
@@ -258,9 +249,6 @@ fun OrderScreen(
                 )
               }
             }
-          }
-          HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-        }
       }
     }
 

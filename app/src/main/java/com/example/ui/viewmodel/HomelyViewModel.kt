@@ -517,6 +517,18 @@ class HomelyViewModel(
     }
   }
 
+  /** Applies a driver's result with the same order update that the Transport screen uses. */
+  suspend fun applyDriverResult(order: OrderRecord, delivered: Boolean, note: String): Boolean {
+    val status = if (delivered) OrderStatus.DELIVERED else OrderStatus.REJECTED
+    val result = repository.updateOrderStatus(order.id, status, note)
+    if (result.isSuccess) {
+      _feedback.tryEmit(
+        if (delivered) "Driver delivered to ${order.shopName}" else "Driver could not deliver to ${order.shopName} • Stock restored"
+      )
+    }
+    return result.isSuccess
+  }
+
   fun markOrderUndelivered(
     orderId: String,
     shopName: String,

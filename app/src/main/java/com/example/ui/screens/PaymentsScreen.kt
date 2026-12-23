@@ -77,6 +77,7 @@ import com.example.data.model.ShopLedgerSummary
 import com.example.data.model.SupplierBill
 import com.example.data.model.SupplierBillStatus
 import com.example.ui.components.HomelyModuleTopBar
+import com.example.ui.components.HomelyStickyControls
 import com.example.ui.components.StandardCompactSearchBar
 import com.example.ui.components.StandardEmptyStateCard
 import com.example.ui.components.StandardFilterChip
@@ -365,7 +366,7 @@ fun PaymentsScreen(
     item {
       Column(
         modifier = Modifier.padding(horizontal = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         if (!isSupplierMode) {
           Row(
@@ -461,19 +462,7 @@ fun PaymentsScreen(
 
     // 4 & 5. Sticky Section Tabs, Search Bar & Filter Chips
     stickyHeader(key = "payments_sticky_controls") {
-      Surface(
-        color = MaterialTheme.colorScheme.background,
-        tonalElevation = 0.dp,
-        shadowElevation = 2.dp,
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
+      HomelyStickyControls {
             Surface(
               color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
               shape = RoundedCornerShape(12.dp),
@@ -585,9 +574,6 @@ fun PaymentsScreen(
                 )
               }
             }
-          }
-          HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-        }
       }
     }
 

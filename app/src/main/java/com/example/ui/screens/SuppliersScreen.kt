@@ -81,6 +81,7 @@ import com.example.data.model.Supplier
 import com.example.data.model.SupplierCatalogHelper
 import com.example.data.model.SupplierStatus
 import com.example.ui.components.HomelyModuleTopBar
+import com.example.ui.components.HomelyStickyControls
 import com.example.ui.components.StandardCompactSearchBar
 import com.example.ui.components.StandardEmptyStateCard
 import com.example.ui.components.StandardFilterChip
@@ -184,7 +185,7 @@ fun SuppliersScreen(
         .fillMaxSize()
         .testTag("suppliers_lazy_list"),
       contentPadding = PaddingValues(bottom = 82.dp),
-      verticalArrangement = Arrangement.spacedBy(7.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       // Scrollable top header bar & metrics badges
       item(key = "supplier_top_header") {
@@ -268,18 +269,7 @@ fun SuppliersScreen(
 
       // Sticky Search Bar + Horizontal Filter Chips
       stickyHeader(key = "supplier_sticky_controls") {
-        Surface(
-          color = MaterialTheme.colorScheme.background,
-          shadowElevation = 2.dp,
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(modifier = Modifier.fillMaxWidth()) {
-            Column(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 5.dp),
-              verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+        HomelyStickyControls {
               StandardCompactSearchBar(
               query = searchQuery,
               onQueryChange = { searchQuery = it },
@@ -349,9 +339,6 @@ fun SuppliersScreen(
                 }
               }
             }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-          }
         }
       }
 

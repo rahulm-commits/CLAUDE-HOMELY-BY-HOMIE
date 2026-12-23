@@ -96,7 +96,7 @@ import com.example.data.model.ProductCatalogHelper
 import com.example.data.model.ProductStatus
 import com.example.ui.components.CompactDropdownMenuItem
 import com.example.ui.components.HomelyModuleTopBar
-import com.example.ui.components.InlineQuickDeltaPill
+import com.example.ui.components.HomelyStickyControls
 import com.example.ui.components.QuickStockAdjustDialog
 import com.example.ui.components.StandardCompactSearchBar
 import com.example.ui.components.StandardEmptyStateCard
@@ -213,7 +213,7 @@ fun ProductsScreen(
     LazyColumn(
       modifier = Modifier.fillMaxSize(),
       contentPadding = PaddingValues(bottom = 82.dp),
-      verticalArrangement = Arrangement.spacedBy(7.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       // Scrollable Top Identity Header
       item(key = "products_identity_header") {
@@ -233,80 +233,20 @@ fun ProductsScreen(
           notificationsContentDescription = "Low stock & inactive alerts",
           onSyncClick = onOpenSyncServers,
           syncTestTag = "products_sync_button",
-          syncIcon = Icons.Rounded.Person,
           syncContentDescription = "Sync & account status",
           pendingSyncCount = offlinePendingCount,
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            val showCloudError = isOnline && !cloudError.isNullOrBlank()
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(5.dp),
-              modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onOpenSyncServers)
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            ) {
-              Icon(
-                imageVector = if (offlinePendingCount > 0 || showCloudError) Icons.Rounded.CloudOff else Icons.Rounded.CloudDone,
-                contentDescription = null,
-                tint = when {
-                  showCloudError -> MaterialTheme.semanticColors.danger
-                  offlinePendingCount > 0 -> MaterialTheme.semanticColors.warning
-                  else -> MaterialTheme.semanticColors.success
-                },
-                modifier = Modifier.size(14.dp),
-              )
-              Text(
-                text = when {
-                  showCloudError -> "Cloud error: $cloudError • $totalCount SKUs"
-                  offlinePendingCount > 0 -> "$offlinePendingCount pending sync • $totalCount SKUs"
-                  else -> "$totalCount SKUs • Live Synced"
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = when {
-                  showCloudError -> MaterialTheme.semanticColors.danger
-                  offlinePendingCount > 0 -> MaterialTheme.semanticColors.warning
-                  else -> MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            Button(
-              onClick = onAddProductClick,
-              shape = RoundedCornerShape(10.dp),
-              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-              modifier = Modifier
-                .heightIn(min = 38.dp)
-                .testTag("top_add_product_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-              )
-              Spacer(modifier = Modifier.width(4.dp))
-              Text("Add Product", style = MaterialTheme.typography.labelMedium)
-            }
-          }
-        }
+        )
       }
 
       // Scrollable 2x2 KPI Summary Cards
       item(key = "products_kpi_grid") {
         Column(
           modifier = Modifier.padding(horizontal = 12.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
             ProductKpiCard(
               label = "Total SKUs",
@@ -331,7 +271,7 @@ fun ProductsScreen(
           }
           Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
             ProductKpiCard(
               label = "Low & Inactive",
@@ -363,19 +303,7 @@ fun ProductsScreen(
 
       // Sticky Search Bar + Status Tabs + Category/Sort Toggle Controls
       stickyHeader(key = "products_sticky_controls") {
-        Surface(
-          color = MaterialTheme.colorScheme.background,
-          tonalElevation = 0.dp,
-          shadowElevation = 2.dp,
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(modifier = Modifier.fillMaxWidth()) {
-            Column(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-              verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+        HomelyStickyControls {
               // Search & Quick Barcode/SKU Lookup Bar
               Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -518,9 +446,6 @@ fun ProductsScreen(
                   }
                 }
               }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-          }
         }
       }
 
@@ -563,12 +488,6 @@ fun ProductsScreen(
                   "${prod.name} marked Inactive"
                 }
                 onChangeProductStatus(prod.id, next, msg)
-              },
-              onQuickRestock = {
-                onUpdateProductStock(prod.id, prod.stockQuantity + 20, prod.name)
-              },
-              onQuickStockChange = { targetQty ->
-                onUpdateProductStock(prod.id, targetQty.coerceAtLeast(0), prod.name)
               },
               onOpenStockAdjust = { stockDialogProduct = prod },
             )
@@ -808,8 +727,6 @@ private fun ProductCatalogCard(
   product: Product,
   onEditClick: () -> Unit,
   onToggleStatus: () -> Unit,
-  onQuickRestock: () -> Unit,
-  onQuickStockChange: (Int) -> Unit,
   onOpenStockAdjust: () -> Unit,
 ) {
   var menuExpanded by remember { mutableStateOf(false) }
@@ -1029,14 +946,6 @@ private fun ProductCatalogCard(
                     },
                   )
                   CompactDropdownMenuItem(
-                    text = "Quick Restock (+20 $unitShort)",
-                    leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    onClick = {
-                      menuExpanded = false
-                      onQuickRestock()
-                    },
-                  )
-                  CompactDropdownMenuItem(
                     text = "Adjust Stock Quantity",
                     leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     onClick = {
@@ -1218,63 +1127,29 @@ private fun ProductCatalogCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            InlineQuickDeltaPill(
-              label = "-10",
-              isAdd = false,
-              enabled = product.stockQuantity > 0,
-              onClick = { onQuickStockChange((product.stockQuantity - 10).coerceAtLeast(0)) },
-              modifier = Modifier.testTag("product_quick_minus10_${product.productCode}"),
-            )
-            InlineQuickDeltaPill(
-              label = "-1",
-              isAdd = false,
-              enabled = product.stockQuantity > 0,
-              onClick = { onQuickStockChange((product.stockQuantity - 1).coerceAtLeast(0)) },
-              modifier = Modifier.testTag("product_quick_minus1_${product.productCode}"),
-            )
-            Surface(
-              color = MaterialTheme.colorScheme.surface,
-              shape = RoundedCornerShape(10.dp),
-              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
+            Text(
+              text = "In stock: ${product.stockQuantity} $unitShort",
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
               modifier = Modifier
                 .weight(1f)
-                .minimumInteractiveComponentSize()
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(onClick = onOpenStockAdjust),
+                .testTag("product_stock_qty_${product.productCode}"),
+            )
+            androidx.compose.material3.FilledTonalButton(
+              onClick = onOpenStockAdjust,
+              modifier = Modifier.testTag("product_update_stock_${product.productCode}"),
             ) {
-              Row(
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.Tune,
-                  contentDescription = null,
-                  tint = MaterialTheme.colorScheme.primary,
-                  modifier = Modifier.size(14.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                  text = "${product.stockQuantity} $unitShort",
-                  style = MaterialTheme.typography.labelLarge,
-                  fontWeight = FontWeight.Bold,
-                  color = MaterialTheme.colorScheme.onSurface,
-                  maxLines = 1,
-                )
-              }
+              Icon(
+                imageVector = Icons.Rounded.Edit,
+                contentDescription = null,
+                modifier = Modifier.size(15.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Update", maxLines = 1)
             }
-            InlineQuickDeltaPill(
-              label = "+1",
-              isAdd = true,
-              onClick = { onQuickStockChange(product.stockQuantity + 1) },
-              modifier = Modifier.testTag("product_quick_plus1_${product.productCode}"),
-            )
-            InlineQuickDeltaPill(
-              label = "+10",
-              isAdd = true,
-              onClick = { onQuickStockChange(product.stockQuantity + 10) },
-              modifier = Modifier.testTag("product_quick_plus10_${product.productCode}"),
-            )
           }
         }
       }

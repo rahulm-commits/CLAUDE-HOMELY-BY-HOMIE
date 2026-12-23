@@ -97,7 +97,7 @@ val Typography = Typography(
     lineHeight = 14.sp,
   ),
   labelSmall = TextStyle(
-    fontFamily = JetBrainsMonoFontFamily,
+    fontFamily = PlusJakartaFontFamily,
     fontWeight = FontWeight.Medium,
     fontSize = 11.sp,
     lineHeight = 14.sp,

@@ -81,6 +81,7 @@ import com.example.data.model.Shop
 import com.example.data.model.ShopStatus
 import com.example.ui.components.CompactDropdownMenuItem
 import com.example.ui.components.HomelyModuleTopBar
+import com.example.ui.components.HomelyStickyControls
 import com.example.ui.components.StandardCompactSearchBar
 import com.example.ui.components.StandardEmptyStateCard
 import com.example.ui.components.StandardFilterChip
@@ -159,7 +160,7 @@ fun ShopListScreen(
     LazyColumn(
       modifier = Modifier.fillMaxSize(),
       contentPadding = PaddingValues(bottom = 82.dp),
-      verticalArrangement = Arrangement.spacedBy(6.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       // Scrollable Top Summary & Route Selector
       item(key = "shop_top_header") {
@@ -182,12 +183,17 @@ fun ShopListScreen(
           showBottomDivider = false,
         ) {
           Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .horizontalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
+            StandardRouteDropdown(
+              selectedRoute = selectedRoute,
+              routes = routes,
+              onRouteSelected = { selectedRoute = it },
+              fieldTestTag = "shop_route_filter",
+              modifier = Modifier.weight(1f),
+            )
             val badgeTextStyle = TextStyle(
               fontFamily = PlusJakartaFontFamily,
               fontWeight = FontWeight.SemiBold,
@@ -245,29 +251,12 @@ fun ShopListScreen(
               }
             }
           }
-
-          StandardRouteDropdown(
-            selectedRoute = selectedRoute,
-            routes = routes,
-            onRouteSelected = { selectedRoute = it },
-            fieldTestTag = "shop_route_filter",
-          )
         }
       }
 
       // Sticky Search Bar + Section Toggle Chips
       stickyHeader(key = "shop_sticky_controls") {
-        Surface(
-          color = MaterialTheme.colorScheme.surface,
-          tonalElevation = 0.dp,
-          shadowElevation = 2.dp,
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(modifier = Modifier.fillMaxWidth()) {
-            Column(
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-              verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
+        HomelyStickyControls {
               // Compact Search Bar (matching OrderScreen)
               StandardCompactSearchBar(
                 query = searchQuery,
@@ -292,9 +281,6 @@ fun ShopListScreen(
                   )
                 }
               }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-          }
         }
       }
 

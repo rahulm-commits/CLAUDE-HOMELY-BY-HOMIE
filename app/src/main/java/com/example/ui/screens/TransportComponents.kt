@@ -153,7 +153,6 @@ fun TransportTopBar(
     notificationsContentDescription = "Pending delivery stops",
     onSyncClick = onProfileSyncClick,
     syncTestTag = "transport_profile_sync_button",
-    syncIcon = Icons.Rounded.Person,
     syncContentDescription = "Sync & Partner Account",
     modifier = modifier,
     bottomContent = if (showInlineSearchBar && showSearch) {

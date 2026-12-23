@@ -2465,6 +2465,8 @@ fun EditRouteBottomSheet(
           )
         }
 
+        com.example.driver.DriverAccessSection(route = initialRoute, driverName = driverName)
+
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(8.dp),

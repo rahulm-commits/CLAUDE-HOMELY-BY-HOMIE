@@ -60,6 +60,7 @@ import com.example.data.model.OrderStatus
 import com.example.data.model.RoutesCatalog
 import com.example.data.model.Shop
 import com.example.ui.components.HomelyModuleTopBar
+import com.example.ui.components.HomelyStickyControls
 import com.example.ui.components.StandardCompactSearchBar
 import com.example.ui.components.StandardEmptyStateCard
 import com.example.ui.components.StandardFilterChip
@@ -173,17 +174,7 @@ fun OrderHistoryScreen(
     }
 
     stickyHeader(key = "order_history_sticky_controls") {
-      Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
-        shadowElevation = 2.dp,
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-          Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
+      HomelyStickyControls {
             StandardCompactSearchBar(
               query = searchQuery,
               onQueryChange = { searchQuery = it },
@@ -210,9 +201,6 @@ fun OrderHistoryScreen(
                 )
               }
             }
-          }
-          HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-        }
       }
     }
 
@@ -220,7 +208,7 @@ fun OrderHistoryScreen(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 12.dp, vertical = 2.dp),
+          .padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         HistoryKpiCard(

@@ -114,6 +114,7 @@ import com.example.data.model.StockAlertHelper
 import com.example.data.model.StockItem
 import com.example.ui.components.HomelyHeaderIconButton
 import com.example.ui.components.HomelyModuleTopBar
+import com.example.ui.components.HomelyStickyControls
 import com.example.ui.components.StandardCompactSearchBar
 import com.example.ui.components.StandardFilterChip
 import com.example.ui.components.StandardRouteDropdown
@@ -463,18 +464,7 @@ fun PackingScreen(
 
       // 3. Sticky Search Bar + Filter Toggles
       stickyHeader(key = "packing_sticky_controls") {
-        Surface(
-          color = MaterialTheme.colorScheme.background,
-          shadowElevation = 2.dp,
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(modifier = Modifier.fillMaxWidth()) {
-            Column(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 5.dp),
-              verticalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
+        HomelyStickyControls {
               StandardCompactSearchBar(
                 query = searchQuery,
                 onQueryChange = { searchQuery = it },
@@ -529,9 +519,6 @@ fun PackingScreen(
                   modifier = Modifier.testTag("packing_order_toggle"),
                 )
               }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-          }
         }
       }
 
