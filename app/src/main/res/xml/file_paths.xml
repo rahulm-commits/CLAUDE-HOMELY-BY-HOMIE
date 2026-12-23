@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path
+        name="shop_photos"
+        path="shop_photos/" />
+    <cache-path
+        name="camera_photos"
+        path="camera_photos/" />
+    <cache-path
+        name="excel_exports"
+        path="exports/" />
+    <files-path
+        name="dmc_backups"
+        path="B2B_TRANSPORT_BACKUPS/" />
+</paths>

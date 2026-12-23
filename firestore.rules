@@ -1,0 +1,500 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, field) {
+      return !(field in data) || data[field] == null || data[field] is number;
+    }
+
+    function isValidShop(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.shopCode is string && data.shopCode.size() >= 2 && data.shopCode.size() <= 32 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 100 &&
+        data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 24 &&
+        data.address is string && data.address.size() >= 1 && data.address.size() <= 300 &&
+        data.pinCode is string && data.pinCode.size() >= 3 && data.pinCode.size() <= 16 &&
+        data.routeId is string && data.routeId.size() >= 2 && data.routeId.size() <= 64 &&
+        data.status in ['active', 'inactive', 'deleted'] &&
+        data.inquiryStatus in ['pending_inquiry', 'confirmed', 'unattended', 'no_order'] &&
+        isOptionalString(data, 'secondaryPhone', 24) &&
+        isOptionalString(data, 'photoUri', 600) &&
+        isOptionalString(data, 'note', 500) &&
+        isOptionalString(data, 'enquiryDate', 32) &&
+        isOptionalString(data, 'callDate', 32) &&
+        isOptionalString(data, 'lastOrderDate', 32) &&
+        isOptionalString(data, 'lastCallDate', 32) &&
+        isOptionalString(data, 'confirmedPriceNotes', 600) &&
+        isOptionalString(data, 'mapsLink', 600) &&
+        isOptionalString(data, 'addedBy', 120) &&
+        isOptionalString(data, 'hubId', 64) &&
+        isOptionalNumber(data, 'latitude') &&
+        isOptionalNumber(data, 'longitude') &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidOrder(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.orderCode is string && data.orderCode.size() >= 2 && data.orderCode.size() <= 32 &&
+        data.shopId is string && data.shopId.size() >= 1 && data.shopId.size() <= 128 &&
+        data.shopCode is string && data.shopCode.size() >= 2 && data.shopCode.size() <= 32 &&
+        data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120 &&
+        data.routeId is string && data.routeId.size() >= 2 && data.routeId.size() <= 64 &&
+        data.status in ['pending', 'confirmed', 'delivered', 'rejected'] &&
+        data.totalAmount is number && data.totalAmount >= 0 &&
+        data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 100000 &&
+        data.itemsSummary is string && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 800 &&
+        data.orderDate is string && data.orderDate.size() >= 4 && data.orderDate.size() <= 32 &&
+        isOptionalString(data, 'note', 500) &&
+        isOptionalString(data, 'hubId', 64) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStockItem(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.productCode is string && data.productCode.size() >= 2 && data.productCode.size() <= 32 &&
+        data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 100 &&
+        data.packSize is string && data.packSize.size() >= 1 && data.packSize.size() <= 32 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 64 &&
+        data.quantity is int && data.quantity >= 0 && data.quantity <= 1000000 &&
+        data.minThreshold is int && data.minThreshold >= 0 && data.minThreshold <= 100000 &&
+        data.unitPrice is number && data.unitPrice >= 0 &&
+        isOptionalString(data, 'hubId', 64) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidOperationsMeta(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.shopRegTarget is int && data.shopRegTarget >= 0 && data.shopRegTarget <= 10000 &&
+        data.vehiclesToDispatch is int && data.vehiclesToDispatch >= 0 && data.vehiclesToDispatch <= 1000 &&
+        data.vehiclesOnRoad is int && data.vehiclesOnRoad >= 0 && data.vehiclesOnRoad <= 1000 &&
+        data.returnsCollected is int && data.returnsCollected >= 0 && data.returnsCollected <= 10000 &&
+        data.toCollectAmount is number && data.toCollectAmount >= 0 &&
+        data.toCollectShops is int && data.toCollectShops >= 0 && data.toCollectShops <= 100000 &&
+        data.toSuppliersAmount is number && data.toSuppliersAmount >= 0 &&
+        data.toSuppliersCount is int && data.toSuppliersCount >= 0 && data.toSuppliersCount <= 100000 &&
+        data.seeded is bool &&
+        isOptionalString(data, 'hubId', 64) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidProduct(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.productCode is string && data.productCode.size() >= 2 && data.productCode.size() <= 32 &&
+        data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 40 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        data.wholesalePrice is number && data.wholesalePrice >= 0 &&
+        data.mrp is number && data.mrp >= 0 &&
+        data.stockQuantity is int && data.stockQuantity >= 0 && data.stockQuantity <= 1000000 &&
+        data.minThreshold is int && data.minThreshold >= 0 && data.minThreshold <= 100000 &&
+        data.status in ['active', 'inactive', 'draft'] &&
+        data.hasVariants is bool &&
+        isOptionalString(data, 'barcode', 64) &&
+        isOptionalString(data, 'brand', 100) &&
+        isOptionalString(data, 'baseUnit', 40) &&
+        isOptionalString(data, 'sellingUnit', 40) &&
+        isOptionalString(data, 'casePack', 200) &&
+        isOptionalString(data, 'packSize', 64) &&
+        isOptionalString(data, 'photoUri', 600) &&
+        isOptionalString(data, 'notes', 600) &&
+        isOptionalString(data, 'variantsJson', 4000) &&
+        isOptionalString(data, 'addedDate', 32) &&
+        isOptionalString(data, 'hubId', 64) &&
+        (!( 'salesVelocity' in data ) || (data.salesVelocity is int && data.salesVelocity >= 0 && data.salesVelocity <= 1000000)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPayment(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.receiptCode is string && data.receiptCode.size() >= 2 && data.receiptCode.size() <= 40 &&
+        data.direction in ['collect', 'pay_supplier'] &&
+        data.partyId is string && data.partyId.size() >= 1 && data.partyId.size() <= 128 &&
+        data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 140 &&
+        data.amount is number && data.amount > 0 &&
+        data.paymentMethod in ['cash', 'upi', 'bank', 'cheque'] &&
+        data.paymentDate is string && data.paymentDate.size() >= 4 && data.paymentDate.size() <= 32 &&
+        isOptionalString(data, 'partyCode', 32) &&
+        isOptionalString(data, 'contactName', 100) &&
+        isOptionalString(data, 'phone', 24) &&
+        isOptionalString(data, 'invoiceRef', 64) &&
+        isOptionalString(data, 'referenceNumber', 80) &&
+        isOptionalString(data, 'recordedBy', 100) &&
+        isOptionalString(data, 'note', 500) &&
+        isOptionalString(data, 'hubId', 64) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSupplierBill(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.supplierCode is string && data.supplierCode.size() >= 2 && data.supplierCode.size() <= 32 &&
+        data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 140 &&
+        data.billNumber is string && data.billNumber.size() >= 1 && data.billNumber.size() <= 40 &&
+        data.totalBilled is number && data.totalBilled >= 0 &&
+        data.paidAmount is number && data.paidAmount >= 0 &&
+        data.dueDate is string && data.dueDate.size() >= 4 && data.dueDate.size() <= 32 &&
+        data.status in ['pending', 'overdue', 'settled'] &&
+        isOptionalString(data, 'contactPerson', 100) &&
+        isOptionalString(data, 'phone', 24) &&
+        isOptionalString(data, 'location', 140) &&
+        isOptionalString(data, 'category', 64) &&
+        isOptionalString(data, 'billDate', 32) &&
+        isOptionalString(data, 'notes', 500) &&
+        isOptionalString(data, 'hubId', 64) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSupplier(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.supplierCode is string && data.supplierCode.size() >= 2 && data.supplierCode.size() <= 32 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        data.contactPerson is string && data.contactPerson.size() >= 1 && data.contactPerson.size() <= 100 &&
+        data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 24 &&
+        data.address is string && data.address.size() >= 1 && data.address.size() <= 300 &&
+        data.pinCode is string && data.pinCode.size() >= 3 && data.pinCode.size() <= 16 &&
+        data.kycVerified is bool &&
+        data.status in ['active', 'inactive', 'deleted'] &&
+        isOptionalString(data, 'contactRole', 64) &&
+        isOptionalString(data, 'altContactPerson', 100) &&
+        isOptionalString(data, 'altPhone', 24) &&
+        isOptionalString(data, 'email', 120) &&
+        isOptionalString(data, 'mapsLink', 600) &&
+        isOptionalString(data, 'photoUri', 600) &&
+        isOptionalString(data, 'gstin', 32) &&
+        isOptionalString(data, 'creditTerms', 64) &&
+        isOptionalString(data, 'confirmedPriceNotes', 600) &&
+        isOptionalString(data, 'notes', 600) &&
+        isOptionalString(data, 'addedDate', 32) &&
+        isOptionalString(data, 'addedBy', 120) &&
+        isOptionalString(data, 'hubId', 64) &&
+        isOptionalNumber(data, 'latitude') &&
+        isOptionalNumber(data, 'longitude') &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDeliveryRoute(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        isOptionalString(data, 'hubId', 64) &&
+        isOptionalString(data, 'vehicle', 120) &&
+        data.maxCrates is int && data.maxCrates >= 1 && data.maxCrates <= 500 &&
+        isOptionalString(data, 'driverName', 100) &&
+        isOptionalString(data, 'driverPhone', 32) &&
+        isOptionalString(data, 'dispatchWindow', 80) &&
+        isOptionalString(data, 'stagingBay', 80) &&
+        data.colorIndex is int && data.colorIndex >= 0 && data.colorIndex <= 50 &&
+        data.isActive is bool &&
+        data.stopOrderIds is list && data.stopOrderIds.size() <= 500 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    match /users/{userId}/shops/{shopId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(shopId);
+      allow create: if isOwner(userId) &&
+        isValidId(shopId) &&
+        incoming().keys().hasAll([
+          'userId', 'shopCode', 'name', 'ownerName', 'phone',
+          'address', 'pinCode', 'routeId', 'status', 'inquiryStatus',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'hubId', 'shopCode', 'name', 'ownerName', 'phone', 'secondaryPhone',
+          'address', 'pinCode', 'routeId', 'photoUri', 'latitude', 'longitude',
+          'note', 'status', 'inquiryStatus', 'enquiryDate', 'callDate',
+          'lastOrderDate', 'lastCallDate', 'confirmedPriceNotes', 'mapsLink',
+          'addedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidShop(incoming(), userId);
+      allow update: if isOwner(userId) &&
+        isValidId(shopId) &&
+        isValidShop(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'hubId', 'shopCode', 'name', 'ownerName', 'phone', 'secondaryPhone',
+          'address', 'pinCode', 'routeId', 'photoUri', 'latitude', 'longitude',
+          'note', 'status', 'inquiryStatus', 'enquiryDate', 'callDate',
+          'lastOrderDate', 'lastCallDate', 'confirmedPriceNotes', 'mapsLink',
+          'addedBy', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(shopId);
+    }
+
+    match /users/{userId}/orders/{orderId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(orderId);
+      allow create: if isOwner(userId) &&
+        isValidId(orderId) &&
+        incoming().keys().hasAll([
+          'userId', 'orderCode', 'shopId', 'shopCode', 'shopName',
+          'routeId', 'status', 'totalAmount', 'itemCount', 'itemsSummary',
+          'orderDate', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'hubId', 'orderCode', 'shopId', 'shopCode', 'shopName',
+          'routeId', 'status', 'totalAmount', 'itemCount', 'itemsSummary',
+          'orderDate', 'note', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidOrder(incoming(), userId);
+      allow update: if isOwner(userId) &&
+        isValidId(orderId) &&
+        isValidOrder(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        existing().status != 'delivered' &&
+        existing().status != 'rejected' &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'hubId', 'status', 'totalAmount', 'itemCount', 'itemsSummary', 'note', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(orderId);
+    }
+
+    match /users/{userId}/stocks/{stockId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(stockId);
+      allow create: if isOwner(userId) &&
+        isValidId(stockId) &&
+        incoming().keys().hasAll([
+          'userId', 'productCode', 'productName', 'packSize', 'category',
+          'quantity', 'minThreshold', 'unitPrice', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'hubId', 'productCode', 'productName', 'packSize', 'category',
+          'quantity', 'minThreshold', 'unitPrice', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidStockItem(incoming(), userId);
+      allow update: if isOwner(userId) &&
+        isValidId(stockId) &&
+        isValidStockItem(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'hubId', 'quantity', 'minThreshold', 'unitPrice', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(stockId);
+    }
+
+    match /users/{userId}/meta/{metaId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(metaId);
+      allow create: if isOwner(userId) &&
+        isValidId(metaId) &&
+        incoming().keys().hasAll([
+          'userId', 'shopRegTarget', 'vehiclesToDispatch', 'vehiclesOnRoad',
+          'returnsCollected', 'toCollectAmount', 'toCollectShops',
+          'toSuppliersAmount', 'toSuppliersCount', 'seeded', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'hubId', 'shopRegTarget', 'vehiclesToDispatch', 'vehiclesOnRoad',
+          'returnsCollected', 'toCollectAmount', 'toCollectShops',
+          'toSuppliersAmount', 'toSuppliersCount', 'seeded', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidOperationsMeta(incoming(), userId);
+      allow update: if isOwner(userId) &&
+        isValidId(metaId) &&
+        isValidOperationsMeta(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'hubId', 'shopRegTarget', 'vehiclesToDispatch', 'vehiclesOnRoad',
+          'returnsCollected', 'toCollectAmount', 'toCollectShops',
+          'toSuppliersAmount', 'toSuppliersCount', 'seeded', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(metaId);
+    }
+
+    match /users/{userId}/products/{productId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(productId);
+      allow create: if isOwner(userId) &&
+        isValidId(productId) &&
+        incoming().keys().hasAll([
+          'userId', 'productCode', 'sku', 'name', 'category',
+          'wholesalePrice', 'mrp', 'stockQuantity', 'minThreshold',
+          'status', 'hasVariants', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'hubId', 'productCode', 'sku', 'barcode', 'name', 'category', 'brand',
+          'baseUnit', 'sellingUnit', 'casePack', 'packSize', 'wholesalePrice', 'mrp',
+          'stockQuantity', 'minThreshold', 'photoUri', 'notes', 'status',
+          'salesVelocity', 'hasVariants', 'variantsJson', 'addedDate',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidProduct(incoming(), userId);
+      allow update: if isOwner(userId) &&
+        isValidId(productId) &&
+        isValidProduct(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'hubId', 'productCode', 'sku', 'barcode', 'name', 'category', 'brand',
+          'baseUnit', 'sellingUnit', 'casePack', 'packSize', 'wholesalePrice', 'mrp',
+          'stockQuantity', 'minThreshold', 'photoUri', 'notes', 'status',
+          'salesVelocity', 'hasVariants', 'variantsJson', 'addedDate', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(productId);
+    }
+
+    match /users/{userId}/payments/{paymentId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(paymentId);
+      allow create: if isOwner(userId) &&
+        isValidId(paymentId) &&
+        incoming().keys().hasAll([
+          'userId', 'receiptCode', 'direction', 'partyId', 'partyName',
+          'amount', 'paymentMethod', 'paymentDate', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'hubId', 'receiptCode', 'direction', 'partyId', 'partyCode',
+          'partyName', 'contactName', 'phone', 'invoiceRef', 'amount',
+          'paymentMethod', 'referenceNumber', 'paymentDate', 'recordedBy',
+          'note', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidPayment(incoming(), userId);
+      allow update: if isOwner(userId) &&
+        isValidId(paymentId) &&
+        isValidPayment(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'hubId', 'invoiceRef', 'referenceNumber', 'note', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(paymentId);
+    }
+
+    match /users/{userId}/supplierBills/{billId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(billId);
+      allow create: if isOwner(userId) &&
+        isValidId(billId) &&
+        incoming().keys().hasAll([
+          'userId', 'supplierCode', 'supplierName', 'billNumber',
+          'totalBilled', 'paidAmount', 'dueDate', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'hubId', 'supplierCode', 'supplierName', 'contactPerson', 'phone',
+          'location', 'category', 'billNumber', 'totalBilled', 'paidAmount',
+          'billDate', 'dueDate', 'status', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidSupplierBill(incoming(), userId);
+      allow update: if isOwner(userId) &&
+        isValidId(billId) &&
+        isValidSupplierBill(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'hubId', 'supplierCode', 'supplierName', 'contactPerson', 'phone', 'location',
+          'category', 'billNumber', 'totalBilled', 'paidAmount', 'billDate',
+          'dueDate', 'status', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(billId);
+    }
+
+    match /users/{userId}/suppliers/{supplierId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(supplierId);
+      allow create: if isOwner(userId) &&
+        isValidId(supplierId) &&
+        incoming().keys().hasAll([
+          'userId', 'supplierCode', 'name', 'category', 'contactPerson',
+          'phone', 'address', 'pinCode', 'kycVerified', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'hubId', 'supplierCode', 'name', 'category', 'contactPerson',
+          'contactRole', 'altContactPerson', 'phone', 'altPhone', 'email',
+          'address', 'pinCode', 'mapsLink', 'latitude', 'longitude',
+          'photoUri', 'gstin', 'kycVerified', 'creditTerms',
+          'confirmedPriceNotes', 'notes', 'status', 'addedDate', 'addedBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidSupplier(incoming(), userId);
+      allow update: if isOwner(userId) &&
+        isValidId(supplierId) &&
+        isValidSupplier(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'hubId', 'supplierCode', 'name', 'category', 'contactPerson',
+          'contactRole', 'altContactPerson', 'phone', 'altPhone', 'email',
+          'address', 'pinCode', 'mapsLink', 'latitude', 'longitude',
+          'photoUri', 'gstin', 'kycVerified', 'creditTerms',
+          'confirmedPriceNotes', 'notes', 'status', 'addedDate', 'addedBy',
+          'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(supplierId);
+    }
+
+    match /users/{userId}/routes/{routeId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(routeId);
+      allow create: if isOwner(userId) &&
+        isValidId(routeId) &&
+        incoming().keys().hasAll([
+          'userId', 'name', 'maxCrates', 'colorIndex',
+          'isActive', 'stopOrderIds', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'hubId', 'name', 'vehicle', 'maxCrates', 'driverName',
+          'driverPhone', 'dispatchWindow', 'stagingBay', 'colorIndex',
+          'isActive', 'stopOrderIds', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidDeliveryRoute(incoming(), userId);
+      allow update: if isOwner(userId) &&
+        isValidId(routeId) &&
+        isValidDeliveryRoute(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'hubId', 'name', 'vehicle', 'maxCrates', 'driverName', 'driverPhone',
+          'dispatchWindow', 'stagingBay', 'colorIndex', 'isActive',
+          'stopOrderIds', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(routeId);
+    }
+  }
+}
