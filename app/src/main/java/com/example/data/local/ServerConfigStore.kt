@@ -109,6 +109,37 @@ class ServerConfigStore(private val context: Context) {
     return sanitized
   }
 
+  suspend fun addMissingHubs(hubs: List<HubProfile>): Int {
+    if (hubs.isEmpty()) return 0
+    var added = 0
+    dataStore.edit { prefs ->
+      val existing = decodeHubs(prefs[KEY_HUBS_JSON]).toMutableList()
+      val existingIds = existing.map { it.id }.toMutableSet()
+      hubs.forEach { hub ->
+        val cleanId = HubCatalog.normalizeHubId(hub.id)
+        if (cleanId !in existingIds) {
+          val sanitized = hub.copy(
+            id = cleanId,
+            name = hub.name.trim().ifBlank { cleanId },
+            code = hub.code.trim().ifBlank { HubCatalog.DEFAULT_HUB_CODE }.uppercase(),
+            city = hub.city.trim(),
+            state = hub.state.trim(),
+            address = hub.address.trim(),
+            isDefault = cleanId == HubCatalog.DEFAULT_HUB_ID,
+            updatedAtMillis = if (hub.updatedAtMillis > 0L) hub.updatedAtMillis else System.currentTimeMillis(),
+          )
+          existing.add(sanitized)
+          existingIds.add(cleanId)
+          added++
+        }
+      }
+      if (added > 0) {
+        prefs[KEY_HUBS_JSON] = encodeHubs(existing)
+      }
+    }
+    return added
+  }
+
   suspend fun deleteHub(hubId: String): Boolean {
     val cleanId = HubCatalog.normalizeHubId(hubId)
     if (cleanId == HubCatalog.DEFAULT_HUB_ID) return false

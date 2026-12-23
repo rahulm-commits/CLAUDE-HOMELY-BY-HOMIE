@@ -3,10 +3,12 @@ package com.example.data.remote
 import com.example.data.local.ServerConfigStore
 import com.example.data.model.DeliveryRoute
 import com.example.data.model.HubCatalog
+import com.example.data.model.HubProfile
 import com.example.data.model.OrderRecord
 import com.example.data.model.PaymentTransaction
 import com.example.data.model.Product
 import com.example.data.model.Shop
+import com.example.data.model.StockItem
 import com.example.data.model.Supplier
 import com.example.data.model.SupplierBill
 import com.google.firebase.Timestamp
@@ -458,7 +460,7 @@ class LaptopServerClient {
       dispatchWindow = obj.optString("dispatchWindow", "06:30 AM – 10:30 AM"),
       stagingBay = obj.optString("stagingBay", "Bay #03 - Central Dock"),
       colorIndex = obj.optInt("colorIndex", 0),
-      isActive = obj.optBoolean("isActive", true),
+      isActive = obj.optFlexibleBoolean("isActive", true),
       stopOrderIds = stopIds,
       hubId = HubCatalog.normalizeHubId(obj.optString("hubId", "")),
     )
@@ -487,6 +489,32 @@ class LaptopServerClient {
 
   suspend fun fetchSuppliers(baseUrl: String, token: String): Result<List<Supplier>> =
     fetchListAllowing404(baseUrl, token, "/api/suppliers", "suppliers", ::jsonToSupplier)
+
+  suspend fun pushStock(baseUrl: String, token: String, stock: StockItem): Result<Unit> =
+    postEntityAllowing404(baseUrl, token, "/api/stocks", stockToJson(stock))
+
+  suspend fun fetchStocks(baseUrl: String, token: String): Result<List<StockItem>> =
+    fetchListAllowing404(baseUrl, token, "/api/stocks", "stocks", ::jsonToStock)
+
+  suspend fun pushHub(baseUrl: String, token: String, hub: HubProfile): Result<Unit> =
+    postEntityAllowing404(baseUrl, token, "/api/hubs", hubToJson(hub))
+
+  suspend fun fetchHubs(baseUrl: String, token: String): Result<List<HubProfile>> =
+    fetchListAllowing404(baseUrl, token, "/api/hubs", "hubs", ::jsonToHub)
+
+  private fun JSONObject.optFlexibleBoolean(key: String, default: Boolean = false): Boolean {
+    if (!has(key) || isNull(key)) return default
+    return when (val raw = opt(key)) {
+      is Boolean -> raw
+      is Number -> raw.toInt() != 0
+      is String -> when (raw.trim().lowercase()) {
+        "true", "1", "yes" -> true
+        "false", "0", "no" -> false
+        else -> default
+      }
+      else -> default
+    }
+  }
 
   private suspend fun postEntityAllowing404(
     baseUrl: String,
@@ -618,7 +646,7 @@ class LaptopServerClient {
       notes = obj.optString("notes", ""),
       status = obj.optString("status", "active"),
       salesVelocity = obj.optInt("salesVelocity", 0),
-      hasVariants = obj.optBoolean("hasVariants", false),
+      hasVariants = obj.optFlexibleBoolean("hasVariants", false),
       variantsJson = obj.optString("variantsJson", ""),
       addedDate = obj.optString("addedDate", ""),
       createdAt = ts,
@@ -636,11 +664,14 @@ class LaptopServerClient {
     put("partyId", p.partyId)
     put("partyCode", p.partyCode)
     put("partyName", p.partyName)
+    put("contactName", p.contactName)
+    put("phone", p.phone)
     put("invoiceRef", p.invoiceRef)
     put("amount", p.amount)
     put("paymentMethod", p.paymentMethod)
     put("paymentDate", p.paymentDate)
     put("referenceNumber", p.referenceNumber)
+    put("recordedBy", p.recordedBy)
     put("note", p.note)
     put("updatedAtMillis", p.updatedAt?.toDate()?.time ?: System.currentTimeMillis())
   }
@@ -657,11 +688,14 @@ class LaptopServerClient {
       partyId = obj.optString("partyId", ""),
       partyCode = obj.optString("partyCode", ""),
       partyName = obj.optString("partyName", ""),
+      contactName = obj.optString("contactName", ""),
+      phone = obj.optString("phone", ""),
       invoiceRef = obj.optString("invoiceRef", ""),
       amount = obj.optDouble("amount", 0.0),
       paymentMethod = obj.optString("paymentMethod", "UPI"),
       paymentDate = obj.optString("paymentDate", ""),
       referenceNumber = obj.optString("referenceNumber", ""),
+      recordedBy = obj.optString("recordedBy", ""),
       note = obj.optString("note", ""),
       createdAt = ts,
       updatedAt = ts,
@@ -731,8 +765,11 @@ class LaptopServerClient {
     put("address", s.address)
     put("pinCode", s.pinCode)
     put("mapsLink", s.mapsLink)
+    put("latitude", s.latitude)
+    put("longitude", s.longitude)
     put("photoUri", s.photoUri)
     put("gstin", s.gstin)
+    put("kycVerified", s.kycVerified)
     put("creditTerms", s.creditTerms)
     put("confirmedPriceNotes", s.confirmedPriceNotes)
     put("notes", s.notes)
@@ -761,8 +798,11 @@ class LaptopServerClient {
       address = obj.optString("address", ""),
       pinCode = obj.optString("pinCode", ""),
       mapsLink = obj.optString("mapsLink", ""),
+      latitude = obj.optDouble("latitude", 0.0),
+      longitude = obj.optDouble("longitude", 0.0),
       photoUri = obj.optString("photoUri", ""),
       gstin = obj.optString("gstin", ""),
+      kycVerified = obj.optFlexibleBoolean("kycVerified", true),
       creditTerms = obj.optString("creditTerms", ""),
       confirmedPriceNotes = obj.optString("confirmedPriceNotes", ""),
       notes = obj.optString("notes", ""),
@@ -772,6 +812,69 @@ class LaptopServerClient {
       createdAt = ts,
       updatedAt = ts,
       isPendingSync = false,
+    )
+  }
+
+  private fun stockToJson(st: StockItem): JSONObject = JSONObject().apply {
+    put("id", st.id.ifBlank { st.productCode })
+    put("userId", st.userId)
+    put("hubId", HubCatalog.normalizeHubId(st.hubId))
+    put("productCode", st.productCode)
+    put("productName", st.productName)
+    put("packSize", st.packSize)
+    put("category", st.category)
+    put("quantity", st.quantity)
+    put("minThreshold", st.minThreshold)
+    put("unitPrice", st.unitPrice)
+    put("updatedAtMillis", st.updatedAt?.toDate()?.time ?: System.currentTimeMillis())
+  }
+
+  private fun jsonToStock(obj: JSONObject): StockItem {
+    val updatedMillis = obj.optLong("updatedAtMillis", System.currentTimeMillis())
+    val ts = Timestamp(Date(updatedMillis))
+    return StockItem(
+      id = obj.optString("id", obj.optString("productCode")),
+      userId = obj.optString("userId", ""),
+      hubId = HubCatalog.normalizeHubId(obj.optString("hubId", "")),
+      productCode = obj.optString("productCode", ""),
+      productName = obj.optString("productName", ""),
+      packSize = obj.optString("packSize", ""),
+      category = obj.optString("category", ""),
+      quantity = obj.optInt("quantity", 0),
+      minThreshold = obj.optInt("minThreshold", 30),
+      unitPrice = obj.optDouble("unitPrice", 0.0),
+      createdAt = ts,
+      updatedAt = ts,
+    )
+  }
+
+  private fun hubToJson(hub: HubProfile): JSONObject = JSONObject().apply {
+    val cleanId = HubCatalog.normalizeHubId(hub.id)
+    put("id", cleanId)
+    put("name", hub.name)
+    put("code", hub.code)
+    put("city", hub.city)
+    put("state", hub.state)
+    put("address", hub.address)
+    put("latitude", hub.latitude)
+    put("longitude", hub.longitude)
+    put("isDefault", cleanId == HubCatalog.DEFAULT_HUB_ID)
+    put("updatedAtMillis", hub.updatedAtMillis)
+  }
+
+  private fun jsonToHub(obj: JSONObject): HubProfile {
+    val id = HubCatalog.normalizeHubId(obj.optString("id", ""))
+    return HubProfile(
+      id = id,
+      name = obj.optString("name", id).trim().ifBlank { id },
+      code = obj.optString("code", HubCatalog.DEFAULT_HUB_CODE).trim(),
+      city = obj.optString("city", "").trim(),
+      state = obj.optString("state", "").trim(),
+      address = obj.optString("address", "").trim(),
+      latitude = obj.optDouble("latitude", HubCatalog.DEFAULT_HUB_LAT),
+      longitude = obj.optDouble("longitude", HubCatalog.DEFAULT_HUB_LNG),
+      isDefault = obj.optFlexibleBoolean("isDefault", id == HubCatalog.DEFAULT_HUB_ID),
+      updatedAtMillis = obj.optLong("updatedAtMillis", 0L),
     )
   }
 }

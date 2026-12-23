@@ -29,6 +29,7 @@ import com.example.data.model.SupplierBill
 import com.example.data.remote.LaptopHealthInfo
 import com.example.data.repository.HomelyDataSource
 import com.example.data.repository.SyncCoordinatorRepository
+import com.example.data.repository.formatCloudErrorReason
 import com.example.ui.components.formatInr
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -71,6 +72,15 @@ class HomelyViewModel(
 
   private val fallbackPackedOverrides = MutableStateFlow<Map<String, Boolean>>(emptyMap())
   private val fallbackStockPendingReasons = MutableStateFlow<Map<String, String>>(emptyMap())
+  private val fallbackCloudError = MutableStateFlow<String?>(null)
+
+  val cloudError: StateFlow<String?> =
+    (coordinator?.cloudErrorFlow ?: fallbackCloudError)
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = null,
+      )
 
   val packedOrderOverrides: StateFlow<Map<String, Boolean>> =
     (coordinator?.observePackedOrderOverrides() ?: fallbackPackedOverrides)
@@ -321,8 +331,20 @@ class HomelyViewModel(
 
   init {
     viewModelScope.launch {
-      repository.seedRoutesIfNeeded()
-      repository.seedStarterDataIfNeeded()
+      val routesRes = repository.seedRoutesIfNeeded()
+      if (routesRes.isFailure) {
+        val err = routesRes.exceptionOrNull()
+        coordinator?.recordCloudFailure(err) ?: run {
+          fallbackCloudError.value = formatCloudErrorReason(err)
+        }
+      }
+      val seedRes = repository.seedStarterDataIfNeeded()
+      if (seedRes.isFailure) {
+        val err = seedRes.exceptionOrNull()
+        coordinator?.recordCloudFailure(err) ?: run {
+          fallbackCloudError.value = formatCloudErrorReason(err)
+        }
+      }
       syncNow(silent = true)
     }
   }

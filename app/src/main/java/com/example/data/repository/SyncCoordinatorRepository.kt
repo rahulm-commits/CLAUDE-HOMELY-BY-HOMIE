@@ -1,6 +1,9 @@
 package com.example.data.repository
 
 import android.content.Context
+import com.example.data.datamanagement.DmcBackupEngine
+import com.example.data.datamanagement.DmcDatasetSnapshot
+import com.example.data.datamanagement.DmcEntityType
 import com.example.data.local.CachedMetaEntity
 import com.example.data.local.CachedOrderEntity
 import com.example.data.local.CachedPaymentEntity
@@ -56,6 +59,9 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -81,6 +87,14 @@ data class PullRunResult(
   val ordersPulled: Int,
   val pushedToGlobal: Int,
   val message: String,
+  val hubsPulled: Int = 0,
+  val routesPulled: Int = 0,
+  val stocksPulled: Int = 0,
+  val productsPulled: Int = 0,
+  val paymentsPulled: Int = 0,
+  val supplierBillsPulled: Int = 0,
+  val suppliersPulled: Int = 0,
+  val failedTypes: List<String> = emptyList(),
 )
 
 interface RemoteCloudAdapter {
@@ -149,6 +163,10 @@ interface RemoteCloudAdapter {
     newQuantity: Int,
     fallbackStock: StockItem?,
   ): Result<Unit> = updateStockQuantity(stockId, newQuantity)
+  suspend fun upsertStock(stock: StockItem, isUpdate: Boolean): Result<Unit> =
+    updateStockQuantity(stock.id.ifBlank { stock.productCode }, stock.quantity, stock)
+  suspend fun fetchStocksOnce(userId: String): Result<List<StockItem>> =
+    Result.success(emptyList())
   suspend fun upsertProduct(product: Product, isUpdate: Boolean): Result<String>
   suspend fun updateProductStatus(productId: String, newStatus: String): Result<Unit>
   suspend fun updateProductStock(productId: String, newQuantity: Int): Result<Unit>
@@ -285,6 +303,12 @@ private class FirestoreCloudAdapter(
       fallbackStock = fallbackStock,
     )
 
+  override suspend fun upsertStock(stock: StockItem, isUpdate: Boolean): Result<Unit> =
+    repo.upsertStockWithAck(stock = stock, isUpdate = isUpdate, awaitServerAck = true)
+
+  override suspend fun fetchStocksOnce(userId: String): Result<List<StockItem>> =
+    repo.getStocksOnce(userId)
+
   override suspend fun upsertProduct(product: Product, isUpdate: Boolean): Result<String> =
     repo.saveProductWithId(product, isUpdate = isUpdate, awaitServerAck = true)
 
@@ -348,6 +372,19 @@ class SyncCoordinatorRepository(
 ) : HomelyDataSource {
 
   private val syncMutex = Mutex()
+  private val _cloudError = MutableStateFlow<String?>(null)
+  val cloudErrorFlow: StateFlow<String?> = _cloudError.asStateFlow()
+
+  fun recordCloudFailure(error: Throwable?) {
+    if (isLocalTestMode || !isOnlineProvider()) return
+    _cloudError.value = formatCloudErrorReason(error)
+  }
+
+  private fun clearCloudError() {
+    if (_cloudError.value != null) {
+      _cloudError.value = null
+    }
+  }
 
   fun observeServerSettings(): Flow<ServerSettings> = configStore.settingsFlow
 
@@ -477,6 +514,7 @@ class SyncCoordinatorRepository(
   override fun observeShops(userId: String): Flow<List<Shop>> {
     val primaryFlow = primary.observeShops(userId)
       .onEach { remoteShops ->
+        if (!isLocalTestMode && isOnlineProvider()) clearCloudError()
         if (remoteShops.isNotEmpty() && !isLocalTestMode) {
           val confirmedRemote = remoteShops.filter { !it.isPendingSync }
           val entities = confirmedRemote.map {
@@ -513,6 +551,7 @@ class SyncCoordinatorRepository(
       }
       .catch { error ->
         if (isPureCancellation(error)) throw error
+        recordCloudFailure(error)
         emit(emptyList())
       }
       .onStart { emit(emptyList()) }
@@ -575,6 +614,7 @@ class SyncCoordinatorRepository(
   override fun observeOrders(userId: String): Flow<List<OrderRecord>> {
     val primaryFlow = primary.observeOrders(userId)
       .onEach { remoteOrders ->
+        if (!isLocalTestMode && isOnlineProvider()) clearCloudError()
         if (remoteOrders.isNotEmpty() && !isLocalTestMode) {
           val pendingDeleteKeys = dao.getPendingOrdersOnce()
             .filter { it.pendingDelete }
@@ -595,6 +635,7 @@ class SyncCoordinatorRepository(
       }
       .catch { error ->
         if (isPureCancellation(error)) throw error
+        recordCloudFailure(error)
         emit(emptyList())
       }
       .onStart { emit(emptyList()) }
@@ -664,6 +705,7 @@ class SyncCoordinatorRepository(
   override fun observeStocks(userId: String): Flow<List<StockItem>> {
     val primaryFlow = primary.observeStocks(userId)
       .onEach { remoteStocks ->
+        if (!isLocalTestMode && isOnlineProvider()) clearCloudError()
         if (remoteStocks.isNotEmpty() && !isLocalTestMode) {
           dao.upsertCachedStocks(
             remoteStocks.map { CachedStockEntity.fromDomainStock(it, fallbackUserId = userId) }
@@ -672,6 +714,7 @@ class SyncCoordinatorRepository(
       }
       .catch { error ->
         if (isPureCancellation(error)) throw error
+        recordCloudFailure(error)
         emit(emptyList())
       }
       .onStart { emit(emptyList()) }
@@ -723,6 +766,7 @@ class SyncCoordinatorRepository(
   override fun observeProducts(userId: String): Flow<List<Product>> {
     val primaryFlow = primary.observeProducts(userId)
       .onEach { remoteProducts ->
+        if (!isLocalTestMode && isOnlineProvider()) clearCloudError()
         if (remoteProducts.isNotEmpty() && !isLocalTestMode) {
           val entities = remoteProducts
             .filter { !it.isPendingSync }
@@ -736,6 +780,7 @@ class SyncCoordinatorRepository(
       }
       .catch { error ->
         if (isPureCancellation(error)) throw error
+        recordCloudFailure(error)
         emit(emptyList())
       }
       .onStart { emit(emptyList()) }
@@ -786,6 +831,7 @@ class SyncCoordinatorRepository(
   override fun observePayments(userId: String): Flow<List<PaymentTransaction>> {
     val primaryFlow = primary.observePayments(userId)
       .onEach { remotePayments ->
+        if (!isLocalTestMode && isOnlineProvider()) clearCloudError()
         if (remotePayments.isNotEmpty() && !isLocalTestMode) {
           val entities = remotePayments
             .filter { !it.isPendingSync }
@@ -797,6 +843,7 @@ class SyncCoordinatorRepository(
       }
       .catch { error ->
         if (isPureCancellation(error)) throw error
+        recordCloudFailure(error)
         emit(emptyList())
       }
       .onStart { emit(emptyList()) }
@@ -850,6 +897,7 @@ class SyncCoordinatorRepository(
   override fun observeSupplierBills(userId: String): Flow<List<SupplierBill>> {
     val primaryFlow = primary.observeSupplierBills(userId)
       .onEach { remoteBills ->
+        if (!isLocalTestMode && isOnlineProvider()) clearCloudError()
         if (remoteBills.isNotEmpty() && !isLocalTestMode) {
           val entities = remoteBills
             .filter { !it.isPendingSync }
@@ -861,6 +909,7 @@ class SyncCoordinatorRepository(
       }
       .catch { error ->
         if (isPureCancellation(error)) throw error
+        recordCloudFailure(error)
         emit(emptyList())
       }
       .onStart { emit(emptyList()) }
@@ -911,6 +960,7 @@ class SyncCoordinatorRepository(
   override fun observeSuppliers(userId: String): Flow<List<Supplier>> {
     val primaryFlow = primary.observeSuppliers(userId)
       .onEach { remoteSuppliers ->
+        if (!isLocalTestMode && isOnlineProvider()) clearCloudError()
         if (remoteSuppliers.isNotEmpty() && !isLocalTestMode) {
           val entities = remoteSuppliers
             .filter { !it.isPendingSync }
@@ -922,6 +972,7 @@ class SyncCoordinatorRepository(
       }
       .catch { error ->
         if (isPureCancellation(error)) throw error
+        recordCloudFailure(error)
         emit(emptyList())
       }
       .onStart { emit(emptyList()) }
@@ -975,6 +1026,7 @@ class SyncCoordinatorRepository(
       val activeHubId = HubCatalog.normalizeHubId(rawActiveHubId)
       val primaryFlow = primary.observeMetaForHub(userId, activeHubId)
         .onEach { remoteMeta ->
+          if (!isLocalTestMode && isOnlineProvider()) clearCloudError()
           if (remoteMeta != null && !isLocalTestMode) {
             dao.upsertCachedMeta(
               CachedMetaEntity.fromDomainMeta(
@@ -987,6 +1039,7 @@ class SyncCoordinatorRepository(
         }
         .catch { error ->
           if (isPureCancellation(error)) throw error
+          recordCloudFailure(error)
           emit(null)
         }
         .onStart { emit(null) }
@@ -1003,6 +1056,7 @@ class SyncCoordinatorRepository(
   override fun observeRoutes(): Flow<List<DeliveryRoute>> {
     val primaryFlow = primary.observeRoutes()
       .onEach { remoteRoutes ->
+        if (!isLocalTestMode && isOnlineProvider()) clearCloudError()
         if (remoteRoutes.isNotEmpty() && !isLocalTestMode) {
           val settings = configStore.getCurrentSettings()
           val requireGlobal = settings.globalSyncEnabled && !isLocalTestMode
@@ -1038,6 +1092,7 @@ class SyncCoordinatorRepository(
       }
       .catch { error ->
         if (isPureCancellation(error)) throw error
+        recordCloudFailure(error)
         emit(emptyList())
       }
       .onStart { emit(emptyList()) }
@@ -1088,14 +1143,20 @@ class SyncCoordinatorRepository(
   }
 
   override suspend fun seedStarterDataIfNeeded(): Result<Unit> {
-    seedRoutesIfNeeded()
+    val routesRes = seedRoutesIfNeeded()
     if (!isLocalTestMode && !isOnlineProvider()) {
       return Result.success(Unit)
     }
     if (configStore.getCurrentActiveHubId() != HubCatalog.DEFAULT_HUB_ID) {
       return Result.success(Unit)
     }
-    return cloudAdapter?.seedStarterDataIfNeeded() ?: primary.seedStarterDataIfNeeded()
+    val res = cloudAdapter?.seedStarterDataIfNeeded() ?: primary.seedStarterDataIfNeeded()
+    if (res.isFailure) {
+      recordCloudFailure(res.exceptionOrNull())
+    } else if (routesRes.isSuccess) {
+      clearCloudError()
+    }
+    return res
   }
 
   override suspend fun seedRoutesIfNeeded(): Result<Unit> {
@@ -1105,7 +1166,13 @@ class SyncCoordinatorRepository(
       dao.upsertRoutes(RoutesCatalog.starterRoutes.map { DeliveryRouteEntity.fromDomainRoute(it) })
     }
     if (activeHubId == HubCatalog.DEFAULT_HUB_ID && !isLocalTestMode && isOnlineProvider()) {
-      runCatching { primary.seedRoutesIfNeeded() }
+      val res = primary.seedRoutesIfNeeded()
+      if (res.isFailure) {
+        recordCloudFailure(res.exceptionOrNull())
+        return res
+      } else {
+        clearCloudError()
+      }
     }
     return Result.success(Unit)
   }
@@ -1127,6 +1194,44 @@ class SyncCoordinatorRepository(
       resolveCreateHubId(route.hubId, activeHubId)
     }
     val cleanRoute = normalizeRouteForFirestore(route.copy(hubId = resolvedHubId))
+
+    dao.upsertRoute(DeliveryRouteEntity.fromDomainRoute(cleanRoute).copy(updatedAtMillis = now))
+    val initialPending = PendingRouteEntity.fromDomainRoute(
+      route = cleanRoute,
+      userId = currentUserId,
+      isUpdate = isUpdate,
+    ).copy(
+      createdAtMillis = existingPending?.createdAtMillis ?: now,
+      updatedAtMillis = now,
+    )
+    dao.upsertPendingRoute(initialPending)
+
+    if (isLocalTestMode) {
+      primary.saveRoute(cleanRoute)
+    }
+
+    val settings = configStore.getCurrentSettings()
+    val afterSync = pushPendingRouteToServers(initialPending, settings)
+    val requireGlobal = settings.globalSyncEnabled
+    val requireLaptop = settings.laptopServerEnabled && settings.laptopServerUrl.isNotBlank()
+    val fullySynced = afterSync.isFullySynced(requireGlobal, requireLaptop)
+
+    if (fullySynced && settings.autoDeleteSyncedFromPhone) {
+      dao.deletePendingRoute(afterSync.routeId)
+    } else {
+      dao.upsertPendingRoute(afterSync)
+    }
+    return Result.success(Unit)
+  }
+
+  suspend fun restoreRouteFromBackup(route: DeliveryRoute): Result<Unit> {
+    val now = System.currentTimeMillis()
+    val existingPending = dao.getPendingRoutesOnce().firstOrNull { it.routeId == route.id }
+    val isUpdate = existingPending?.isUpdate
+      ?: dao.getRoutesOnce().any { it.id == route.id }
+    val cleanRoute = normalizeRouteForFirestore(
+      route.copy(hubId = HubCatalog.normalizeHubId(route.hubId))
+    )
 
     dao.upsertRoute(DeliveryRouteEntity.fromDomainRoute(cleanRoute).copy(updatedAtMillis = now))
     val initialPending = PendingRouteEntity.fromDomainRoute(
@@ -2108,6 +2213,91 @@ class SyncCoordinatorRepository(
     return Result.success(Unit)
   }
 
+  suspend fun restoreStock(stock: StockItem): Result<Unit> {
+    val now = System.currentTimeMillis()
+    val rawId = stock.id.ifBlank { stock.productCode.ifBlank { "stk_${UUID.randomUUID().toString().replace("-", "").take(12)}" } }
+    val targetId = canonicalCloudId(rawId)
+    val resolvedHubId = HubCatalog.normalizeHubId(stock.hubId)
+    val cleanStock = stock.copy(
+      id = targetId,
+      userId = currentUserId,
+      hubId = resolvedHubId,
+      productCode = stock.productCode.trim().ifBlank { "STK-${targetId.takeLast(4).uppercase()}" }.take(32),
+      productName = stock.productName.trim().ifBlank { "Stock Item" }.take(100),
+      packSize = stock.packSize.trim().ifBlank { "100g" }.take(32),
+      category = stock.category.trim().ifBlank { "Snacks" }.take(64),
+      quantity = stock.quantity.coerceIn(0, 1000000),
+      minThreshold = stock.minThreshold.coerceIn(0, 100000),
+      unitPrice = stock.unitPrice.coerceAtLeast(0.0),
+      updatedAt = Timestamp(Date(now)),
+    )
+
+    dao.upsertCachedStocks(
+      listOf(
+        CachedStockEntity.fromDomainStock(cleanStock, fallbackUserId = currentUserId)
+          .copy(updatedAtMillis = now)
+      )
+    )
+
+    val settings = configStore.getCurrentSettings()
+    if (isLocalTestMode) {
+      (primary as? LocalTestRepository)?.upsertStockExact(cleanStock)
+      if (settings.globalSyncEnabled) {
+        dao.upsertPendingStockUpdate(
+          PendingStockUpdateEntity(
+            stockId = targetId,
+            userId = currentUserId,
+            hubId = resolvedHubId,
+            productName = cleanStock.productName,
+            newQuantity = cleanStock.quantity,
+            globalSynced = false,
+            lastError = "Sign in with Google for Cloud sync",
+            updatedAtMillis = now,
+          )
+        )
+      }
+      return Result.success(Unit)
+    }
+
+    val cloud = cloudAdapter
+    val shouldPushCloud = settings.globalSyncEnabled && cloud != null
+    if (shouldPushCloud && isOnlineProvider()) {
+      val res = cloud!!.upsertStock(cleanStock, isUpdate = true)
+      if (res.isSuccess) {
+        dao.deletePendingStockUpdate(targetId)
+        if (targetId != rawId) dao.deletePendingStockUpdate(rawId)
+        return Result.success(Unit)
+      }
+      dao.upsertPendingStockUpdate(
+        PendingStockUpdateEntity(
+          stockId = targetId,
+          userId = currentUserId,
+          hubId = resolvedHubId,
+          productName = cleanStock.productName,
+          newQuantity = cleanStock.quantity,
+          globalSynced = false,
+          lastError = "Cloud: ${res.exceptionOrNull()?.localizedMessage ?: "failed"}",
+          updatedAtMillis = now,
+        )
+      )
+      return Result.success(Unit)
+    }
+
+    dao.upsertPendingStockUpdate(
+      PendingStockUpdateEntity(
+        stockId = targetId,
+        userId = currentUserId,
+        hubId = resolvedHubId,
+        productName = cleanStock.productName,
+        newQuantity = cleanStock.quantity,
+        globalSynced = false,
+        lastError = if (settings.globalSyncEnabled) "Cloud: No internet" else "Cloud sync paused",
+        updatedAtMillis = now,
+      )
+    )
+    return Result.success(Unit)
+  }
+
   override suspend fun saveProduct(product: Product): Result<String> {
     val isUpdate = product.id.isNotBlank()
     val targetId = if (isUpdate) {
@@ -2318,14 +2508,30 @@ class SyncCoordinatorRepository(
     val requireLaptop = settings.laptopServerEnabled && settings.laptopServerUrl.isNotBlank()
 
     if (!pushGlobal && !requireLaptop) {
-      val remaining = dao.getPendingShopsOnce().count { !it.isFullySynced(requireGlobal, requireLocalServer = false) } +
-        dao.getPendingOrdersOnce().count { !it.isFullySynced(requireGlobal, requireLocalServer = false) } +
-        dao.getPendingRoutesOnce().count { !it.isFullySynced(requireGlobal, requireLocalServer = false) } +
-        dao.getPendingStockUpdatesOnce().count { requireGlobal && !it.globalSynced } +
-        dao.getPendingProductsOnce().count { !it.isFullySynced(requireGlobal) } +
-        dao.getPendingPaymentsOnce().count { !it.isFullySynced(requireGlobal) } +
-        dao.getPendingSupplierBillsOnce().count { !it.isFullySynced(requireGlobal) } +
-        dao.getPendingSuppliersOnce().count { !it.isFullySynced(requireGlobal) }
+      val remaining = dao.getPendingShopsOnce().count {
+        belongsToActiveUser(it.userId, currentUserId) && !it.isFullySynced(requireGlobal, requireLocalServer = false)
+      } +
+        dao.getPendingOrdersOnce().count {
+          belongsToActiveUser(it.userId, currentUserId) && !it.isFullySynced(requireGlobal, requireLocalServer = false)
+        } +
+        dao.getPendingRoutesOnce().count {
+          belongsToActiveUser(it.userId, currentUserId) && !it.isFullySynced(requireGlobal, requireLocalServer = false)
+        } +
+        dao.getPendingStockUpdatesOnce().count {
+          belongsToActiveUser(it.userId, currentUserId) && requireGlobal && !it.globalSynced
+        } +
+        dao.getPendingProductsOnce().count {
+          belongsToActiveUser(it.userId, currentUserId) && !it.isFullySynced(requireGlobal)
+        } +
+        dao.getPendingPaymentsOnce().count {
+          belongsToActiveUser(it.userId, currentUserId) && !it.isFullySynced(requireGlobal)
+        } +
+        dao.getPendingSupplierBillsOnce().count {
+          belongsToActiveUser(it.userId, currentUserId) && !it.isFullySynced(requireGlobal)
+        } +
+        dao.getPendingSuppliersOnce().count {
+          belongsToActiveUser(it.userId, currentUserId) && !it.isFullySynced(requireGlobal)
+        }
       val msg = when {
         isLocalTestMode && remaining > 0 ->
           "$remaining record(s) queued on phone • Sign in with Google for Cloud sync or enable Laptop Server"
@@ -2339,15 +2545,23 @@ class SyncCoordinatorRepository(
     }
 
     val cloud = cloudAdapter
+    var seedCloudError: String? = null
     if (pushGlobal && cloud != null && isOnlineProvider()) {
-      runCatching { cloud.seedStarterDataIfNeeded() }
+      val seedRes = cloud.seedStarterDataIfNeeded()
+      if (seedRes.isFailure) {
+        val err = seedRes.exceptionOrNull()
+        seedCloudError = formatCloudErrorReason(err)
+        recordCloudFailure(err)
+      } else {
+        clearCloudError()
+      }
     }
 
     var syncedItems = 0
     var autoDeleted = 0
 
     // 1. Sync pending shops
-    val pendingShops = dao.getPendingShopsOnce()
+    val pendingShops = dao.getPendingShopsOnce().filter { belongsToActiveUser(it.userId, currentUserId) }
     for (shopEntity in pendingShops) {
       val needsSync = (pushGlobal && !shopEntity.globalSynced) ||
         (requireLaptop && !shopEntity.localServerSynced)
@@ -2380,7 +2594,7 @@ class SyncCoordinatorRepository(
     }
 
     // 1b. Sync pending route edits & additions
-    val pendingRoutes = dao.getPendingRoutesOnce()
+    val pendingRoutes = dao.getPendingRoutesOnce().filter { belongsToActiveUser(it.userId, currentUserId) }
     for (routeEntity in pendingRoutes) {
       val needsSync = (pushGlobal && !routeEntity.globalSynced) ||
         (requireLaptop && !routeEntity.localServerSynced)
@@ -2411,7 +2625,7 @@ class SyncCoordinatorRepository(
     }
 
     // 2. Sync pending orders
-    val pendingOrders = dao.getPendingOrdersOnce()
+    val pendingOrders = dao.getPendingOrdersOnce().filter { belongsToActiveUser(it.userId, currentUserId) }
     for (orderEntity in pendingOrders) {
       val needsSync = (pushGlobal && !orderEntity.globalSynced) ||
         (requireLaptop && !orderEntity.localServerSynced)
@@ -2453,7 +2667,7 @@ class SyncCoordinatorRepository(
     }
 
     // 3. Sync pending stock updates to Cloud Firestore
-    val pendingStocks = dao.getPendingStockUpdatesOnce()
+    val pendingStocks = dao.getPendingStockUpdatesOnce().filter { belongsToActiveUser(it.userId, currentUserId) }
     if (pushGlobal && cloud != null && pendingStocks.isNotEmpty()) {
       if (isOnlineProvider()) {
         val cachedStocksList = dao.getCachedStocksOnce(currentUserId)
@@ -2505,7 +2719,7 @@ class SyncCoordinatorRepository(
     }
 
     // 3b. Sync pending catalog products to Cloud Firestore & Laptop Server
-    val pendingProducts = dao.getPendingProductsOnce()
+    val pendingProducts = dao.getPendingProductsOnce().filter { belongsToActiveUser(it.userId, currentUserId) }
     for (prodEntity in pendingProducts) {
       val needsSync = (pushGlobal && !prodEntity.globalSynced) || requireLaptop
       if (!needsSync && prodEntity.isFullySynced(requireGlobal)) {
@@ -2536,7 +2750,7 @@ class SyncCoordinatorRepository(
     }
 
     // 3c. Sync pending supplier bills to Cloud Firestore & Laptop Server
-    val pendingSupplierBills = dao.getPendingSupplierBillsOnce()
+    val pendingSupplierBills = dao.getPendingSupplierBillsOnce().filter { belongsToActiveUser(it.userId, currentUserId) }
     for (billEntity in pendingSupplierBills) {
       val needsSync = (pushGlobal && !billEntity.globalSynced) || requireLaptop
       if (!needsSync && billEntity.isFullySynced(requireGlobal)) {
@@ -2567,7 +2781,7 @@ class SyncCoordinatorRepository(
     }
 
     // 3d. Sync pending payment records to Cloud Firestore & Laptop Server
-    val pendingPayments = dao.getPendingPaymentsOnce()
+    val pendingPayments = dao.getPendingPaymentsOnce().filter { belongsToActiveUser(it.userId, currentUserId) }
     for (payEntity in pendingPayments) {
       val needsSync = (pushGlobal && !payEntity.globalSynced) || requireLaptop
       if (!needsSync && payEntity.isFullySynced(requireGlobal)) {
@@ -2598,7 +2812,7 @@ class SyncCoordinatorRepository(
     }
 
     // 3e. Sync pending suppliers directory to Cloud Firestore & Laptop Server
-    val pendingSuppliers = dao.getPendingSuppliersOnce()
+    val pendingSuppliers = dao.getPendingSuppliersOnce().filter { belongsToActiveUser(it.userId, currentUserId) }
     for (supEntity in pendingSuppliers) {
       val needsSync = (pushGlobal && !supEntity.globalSynced) || requireLaptop
       if (!needsSync && supEntity.isFullySynced(requireGlobal)) {
@@ -2629,330 +2843,43 @@ class SyncCoordinatorRepository(
     }
 
     // 4. Mirror existing primary & cached records across Laptop Server and Global Cloud
-    var laptopMirrorCount = 0
-    var laptopMirrorError: String? = null
-    if (requireLaptop) {
-      val allShops = LinkedHashMap<String, Shop>()
-      dao.observeCachedShops().first()
-        .filter { belongsToActiveUser(it.userId, currentUserId) }
-        .forEach { entity ->
-          val s = entity.toDomainShop().copy(userId = currentUserId)
-          allShops[s.id.ifBlank { s.shopCode }] = s
-        }
-      runCatching {
-        withTimeoutOrNull(1200L) { primary.observeShops(currentUserId).first() }
-      }.getOrNull().orEmpty().forEach { s ->
-        val key = s.id.ifBlank { s.shopCode }
-        val existing = allShops[key]
-        if (existing == null || s.updatedAtMillis() >= existing.updatedAtMillis()) {
-          allShops[key] = s
-        }
-      }
-      for (s in allShops.values) {
-        val pushRes = laptopClient.pushShop(settings.laptopServerUrl, settings.laptopApiToken, s)
-        if (pushRes.isSuccess) {
-          laptopMirrorCount++
-        } else if (laptopMirrorError == null) {
-          laptopMirrorError = pushRes.exceptionOrNull()?.localizedMessage ?: "Laptop unreachable"
-        }
-      }
-
-      val pendingDeleteKeys = dao.getPendingOrdersOnce()
-        .filter { it.pendingDelete }
-        .flatMap { listOfNotNull(it.localId.takeIf { id -> id.isNotBlank() }, it.orderCode.takeIf { c -> c.isNotBlank() }) }
-        .toSet()
-      val allOrders = LinkedHashMap<String, OrderRecord>()
-      dao.observeCachedOrders().first()
-        .filter { belongsToActiveUser(it.userId, currentUserId) && it.id !in pendingDeleteKeys && it.orderCode !in pendingDeleteKeys }
-        .forEach { entity ->
-          val o = entity.toDomainOrder().copy(userId = currentUserId)
-          allOrders[o.id.ifBlank { o.orderCode }] = o
-        }
-      runCatching {
-        withTimeoutOrNull(1200L) { primary.observeOrders(currentUserId).first() }
-      }.getOrNull().orEmpty()
-        .filter { it.id !in pendingDeleteKeys && it.orderCode !in pendingDeleteKeys }
-        .forEach { o ->
-          val key = o.id.ifBlank { o.orderCode }
-          val existing = allOrders[key]
-          if (existing == null || o.updatedAtMillis() >= existing.updatedAtMillis()) {
-            allOrders[key] = o
-          }
-        }
-      for (o in allOrders.values) {
-        val pushRes = laptopClient.pushOrder(settings.laptopServerUrl, settings.laptopApiToken, o)
-        if (pushRes.isSuccess) {
-          laptopMirrorCount++
-        } else if (laptopMirrorError == null) {
-          laptopMirrorError = pushRes.exceptionOrNull()?.localizedMessage ?: "Laptop unreachable"
-        }
-      }
-
-      val routesToPush = dao.getRoutesOnce().ifEmpty {
-        RoutesCatalog.starterRoutes.map { DeliveryRouteEntity.fromDomainRoute(it) }
-      }
-      for (routeEntity in routesToPush) {
-        val routeRes = laptopClient.pushRoute(
-          settings.laptopServerUrl,
-          settings.laptopApiToken,
-          routeEntity.toDomainRoute(),
-        )
-        if (routeRes.isSuccess) {
-          laptopMirrorCount++
-        } else if (laptopMirrorError == null) {
-          laptopMirrorError = routeRes.exceptionOrNull()?.localizedMessage ?: "Laptop route push failed"
-        }
-      }
-
-      // Mirror Products, Payments, SupplierBills & Suppliers to Laptop Server
-      val allProducts = LinkedHashMap<String, Product>()
-      dao.observeCachedProducts().first()
-        .filter { belongsToActiveUser(it.userId, currentUserId) }
-        .forEach { e ->
-          val p = e.toDomainProduct().copy(userId = currentUserId)
-          allProducts[p.id.ifBlank { p.productCode }] = p
-        }
-      runCatching { withTimeoutOrNull(1200L) { primary.observeProducts(currentUserId).first() } }
-        .getOrNull().orEmpty().forEach { p ->
-          val key = p.id.ifBlank { p.productCode }
-          val existing = allProducts[key]
-          if (existing == null || p.updatedAtMillis() >= existing.updatedAtMillis()) allProducts[key] = p
-        }
-      for (p in allProducts.values) {
-        val pushRes = laptopClient.pushProduct(settings.laptopServerUrl, settings.laptopApiToken, p)
-        if (pushRes.isSuccess) laptopMirrorCount++ else if (laptopMirrorError == null) {
-          laptopMirrorError = pushRes.exceptionOrNull()?.localizedMessage
-        }
-      }
-
-      val allPayments = LinkedHashMap<String, PaymentTransaction>()
-      dao.observeCachedPayments().first()
-        .filter { belongsToActiveUser(it.userId, currentUserId) }
-        .forEach { e ->
-          val pay = e.toDomainPayment().copy(userId = currentUserId)
-          allPayments[pay.id.ifBlank { pay.receiptCode }] = pay
-        }
-      runCatching { withTimeoutOrNull(1200L) { primary.observePayments(currentUserId).first() } }
-        .getOrNull().orEmpty().forEach { pay ->
-          val key = pay.id.ifBlank { pay.receiptCode }
-          val existing = allPayments[key]
-          if (existing == null || pay.updatedAtMillis() >= existing.updatedAtMillis()) allPayments[key] = pay
-        }
-      for (pay in allPayments.values) {
-        val pushRes = laptopClient.pushPayment(settings.laptopServerUrl, settings.laptopApiToken, pay)
-        if (pushRes.isSuccess) laptopMirrorCount++ else if (laptopMirrorError == null) {
-          laptopMirrorError = pushRes.exceptionOrNull()?.localizedMessage
-        }
-      }
-
-      val allBills = LinkedHashMap<String, SupplierBill>()
-      dao.observeCachedSupplierBills().first()
-        .filter { belongsToActiveUser(it.userId, currentUserId) }
-        .forEach { e ->
-          val b = e.toDomainBill().copy(userId = currentUserId)
-          allBills[b.id.ifBlank { b.billNumber }] = b
-        }
-      runCatching { withTimeoutOrNull(1200L) { primary.observeSupplierBills(currentUserId).first() } }
-        .getOrNull().orEmpty().forEach { b ->
-          val key = b.id.ifBlank { b.billNumber }
-          val existing = allBills[key]
-          if (existing == null || b.updatedAtMillis() >= existing.updatedAtMillis()) allBills[key] = b
-        }
-      for (b in allBills.values) {
-        val pushRes = laptopClient.pushSupplierBill(settings.laptopServerUrl, settings.laptopApiToken, b)
-        if (pushRes.isSuccess) laptopMirrorCount++ else if (laptopMirrorError == null) {
-          laptopMirrorError = pushRes.exceptionOrNull()?.localizedMessage
-        }
-      }
-
-      val allSuppliers = LinkedHashMap<String, Supplier>()
-      dao.observeCachedSuppliers().first()
-        .filter { belongsToActiveUser(it.userId, currentUserId) }
-        .forEach { e ->
-          val s = e.toDomainSupplier().copy(userId = currentUserId)
-          allSuppliers[s.id.ifBlank { s.supplierCode }] = s
-        }
-      runCatching { withTimeoutOrNull(1200L) { primary.observeSuppliers(currentUserId).first() } }
-        .getOrNull().orEmpty().forEach { s ->
-          val key = s.id.ifBlank { s.supplierCode }
-          val existing = allSuppliers[key]
-          if (existing == null || s.updatedAtMillis() >= existing.updatedAtMillis()) allSuppliers[key] = s
-        }
-      for (s in allSuppliers.values) {
-        val pushRes = laptopClient.pushSupplier(settings.laptopServerUrl, settings.laptopApiToken, s)
-        if (pushRes.isSuccess) laptopMirrorCount++ else if (laptopMirrorError == null) {
-          laptopMirrorError = pushRes.exceptionOrNull()?.localizedMessage
-        }
-      }
+    val (laptopMirrorCount, laptopMirrorError) = if (requireLaptop) {
+      mirrorToLaptopServer(settings)
+    } else {
+      0 to null
     }
 
-    var globalMirrorCount = 0
-    var globalMirrorError: String? = null
-    if (pushGlobal && cloud != null) {
-      if (isOnlineProvider()) {
-        val globalPendingDeleteKeys = dao.getPendingOrdersOnce()
-          .filter { it.pendingDelete }
-          .flatMap {
-            listOfNotNull(
-              it.localId.takeIf { id -> id.isNotBlank() },
-              canonicalCloudId(it.localId).takeIf { id -> id.isNotBlank() },
-              it.orderCode.takeIf { c -> c.isNotBlank() },
-            )
-          }
-          .toSet()
-
-        val existingGlobalShops = cloud.fetchShopsOnce(currentUserId).getOrNull().orEmpty()
-          .associateBy { it.id }
-        val cachedShops = dao.observeCachedShops().first()
-          .filter { belongsToActiveUser(it.userId, currentUserId) }
-        for (entity in cachedShops) {
-          val shop = normalizeForFirestore(entity.toDomainShop().copy(userId = currentUserId))
-          val targetId = canonicalCloudId(shop.id.ifBlank { shop.shopCode })
-          val remote = existingGlobalShops[targetId]
-          if (remote == null || entity.updatedAtMillis > remote.updatedAtMillis()) {
-            val res = cloud.upsertShop(
-              shop.copy(id = targetId),
-              isUpdate = remote != null,
-            )
-            if (res.isSuccess) {
-              globalMirrorCount++
-            } else if (globalMirrorError == null) {
-              globalMirrorError = res.exceptionOrNull()?.localizedMessage
-            }
-          }
-        }
-
-        val existingGlobalOrderIds = cloud.fetchOrdersOnce(currentUserId).getOrNull().orEmpty()
-          .map { it.id }.toSet()
-        val cachedOrders = dao.observeCachedOrders().first()
-          .filter {
-            belongsToActiveUser(it.userId, currentUserId) &&
-              it.id !in globalPendingDeleteKeys &&
-              canonicalCloudId(it.id) !in globalPendingDeleteKeys &&
-              it.orderCode !in globalPendingDeleteKeys
-          }
-        for (entity in cachedOrders) {
-          val orderId = canonicalCloudId(entity.id.ifBlank { entity.orderCode })
-          if (!existingGlobalOrderIds.contains(orderId)) {
-            val res = cloud.placeRawOrderWithHub(
-              orderDocId = orderId,
-              orderCode = entity.orderCode.ifBlank { "ORD-${System.currentTimeMillis() % 9000 + 1000}" },
-              shopId = canonicalCloudId(entity.shopId.ifBlank { entity.shopCode.ifBlank { "shop_unknown" } }),
-              shopCode = entity.shopCode.ifBlank { "SHP-000" },
-              shopName = entity.shopName.ifBlank { "Retail Shop" },
-              routeId = entity.routeId.ifBlank { RoutesCatalog.UNALLOCATED },
-              status = entity.status.ifBlank { OrderStatus.CONFIRMED },
-              totalAmount = entity.totalAmount.coerceAtLeast(0.0),
-              itemCount = entity.itemCount.coerceAtLeast(1),
-              itemsSummary = entity.itemsSummary.ifBlank { "Order items" },
-              orderDate = entity.orderDate.ifBlank { todayString() },
-              note = entity.note,
-              hubId = HubCatalog.normalizeHubId(entity.hubId),
-            )
-            if (res.isSuccess) {
-              globalMirrorCount++
-            } else if (globalMirrorError == null) {
-              globalMirrorError = res.exceptionOrNull()?.localizedMessage
-            }
-          }
-        }
-
-        val existingGlobalProducts = cloud.fetchProductsOnce(currentUserId).getOrNull().orEmpty()
-          .associateBy { it.id }
-        val cachedProducts = dao.observeCachedProducts().first()
-          .filter { belongsToActiveUser(it.userId, currentUserId) }
-        for (entity in cachedProducts) {
-          val prod = normalizeProductForFirestore(entity.toDomainProduct().copy(userId = currentUserId))
-          val targetId = prod.id.ifBlank { prod.productCode }
-          val remote = existingGlobalProducts[targetId]
-          if (remote == null || entity.updatedAtMillis > remote.updatedAtMillis()) {
-            val res = cloud.upsertProduct(prod.copy(id = targetId), isUpdate = remote != null)
-            if (res.isSuccess) globalMirrorCount++ else if (globalMirrorError == null) {
-              globalMirrorError = res.exceptionOrNull()?.localizedMessage
-            }
-          }
-        }
-
-        val existingGlobalPaymentIds = cloud.fetchPaymentsOnce(currentUserId).getOrNull().orEmpty()
-          .map { it.id }.toSet()
-        val cachedPayments = dao.observeCachedPayments().first()
-          .filter { belongsToActiveUser(it.userId, currentUserId) }
-        for (entity in cachedPayments) {
-          val pay = normalizePaymentForFirestore(entity.toDomainPayment().copy(userId = currentUserId))
-          val targetId = pay.id.ifBlank { pay.receiptCode }
-          if (!existingGlobalPaymentIds.contains(targetId)) {
-            val res = cloud.upsertPayment(pay.copy(id = targetId), isUpdate = false)
-            if (res.isSuccess) globalMirrorCount++ else if (globalMirrorError == null) {
-              globalMirrorError = res.exceptionOrNull()?.localizedMessage
-            }
-          }
-        }
-
-        val existingGlobalBills = cloud.fetchSupplierBillsOnce(currentUserId).getOrNull().orEmpty()
-          .associateBy { it.id }
-        val cachedBills = dao.observeCachedSupplierBills().first()
-          .filter { belongsToActiveUser(it.userId, currentUserId) }
-        for (entity in cachedBills) {
-          val bill = normalizeSupplierBillForFirestore(entity.toDomainBill().copy(userId = currentUserId))
-          val targetId = bill.id.ifBlank { bill.billNumber }
-          val remote = existingGlobalBills[targetId]
-          if (remote == null || entity.updatedAtMillis > remote.updatedAtMillis()) {
-            val res = cloud.upsertSupplierBill(bill.copy(id = targetId), isUpdate = remote != null)
-            if (res.isSuccess) globalMirrorCount++ else if (globalMirrorError == null) {
-              globalMirrorError = res.exceptionOrNull()?.localizedMessage
-            }
-          }
-        }
-
-        val existingGlobalSuppliers = cloud.fetchSuppliersOnce(currentUserId).getOrNull().orEmpty()
-          .associateBy { it.id }
-        val cachedSuppliers = dao.observeCachedSuppliers().first()
-          .filter { belongsToActiveUser(it.userId, currentUserId) }
-        for (entity in cachedSuppliers) {
-          val sup = normalizeSupplierForFirestore(entity.toDomainSupplier().copy(userId = currentUserId))
-          val targetId = sup.id.ifBlank { sup.supplierCode }
-          val remote = existingGlobalSuppliers[targetId]
-          if (remote == null || entity.updatedAtMillis > remote.updatedAtMillis()) {
-            val res = cloud.upsertSupplier(sup.copy(id = targetId), isUpdate = remote != null)
-            if (res.isSuccess) globalMirrorCount++ else if (globalMirrorError == null) {
-              globalMirrorError = res.exceptionOrNull()?.localizedMessage
-            }
-          }
-        }
-
-        val existingGlobalRouteIds = cloud.fetchRoutesOnce(currentUserId).getOrNull().orEmpty()
-          .map { it.id }.toSet()
-        val roomRoutes = dao.getRoutesOnce()
-        for (entity in roomRoutes) {
-          val route = normalizeRouteForFirestore(entity.toDomainRoute())
-          if (!existingGlobalRouteIds.contains(route.id)) {
-            val res = cloud.upsertRoute(route, isUpdate = false)
-            if (res.isSuccess) globalMirrorCount++ else if (globalMirrorError == null) {
-              globalMirrorError = res.exceptionOrNull()?.localizedMessage
-            }
-          }
-        }
-      } else {
-        globalMirrorError = "No internet"
-      }
+    val (globalMirrorCount, globalMirrorError) = if (pushGlobal && cloud != null) {
+      mirrorToGlobalCloud(cloud, seedCloudError)
+    } else {
+      0 to null
+    }
+    val effectiveCloudError = when {
+      globalMirrorError == "No internet" -> null
+      globalMirrorError != null -> globalMirrorError
+      else -> seedCloudError
     }
 
     val remainingPending = dao.getPendingShopsOnce().count {
-      !it.isFullySynced(requireGlobal, requireLaptop)
+      belongsToActiveUser(it.userId, currentUserId) && !it.isFullySynced(requireGlobal, requireLaptop)
     } + dao.getPendingRoutesOnce().count {
-      !it.isFullySynced(requireGlobal, requireLaptop)
+      belongsToActiveUser(it.userId, currentUserId) && !it.isFullySynced(requireGlobal, requireLaptop)
     } + dao.getPendingOrdersOnce().count {
-      !it.isFullySynced(requireGlobal, requireLaptop)
+      belongsToActiveUser(it.userId, currentUserId) && !it.isFullySynced(requireGlobal, requireLaptop)
     } + dao.getPendingStockUpdatesOnce().count {
-      requireGlobal && !it.globalSynced
+      belongsToActiveUser(it.userId, currentUserId) && requireGlobal && !it.globalSynced
     } + dao.getPendingProductsOnce().count {
-      !it.isFullySynced(requireGlobal) || (requireLaptop && it.lastError.contains("Laptop:"))
+      belongsToActiveUser(it.userId, currentUserId) &&
+        (!it.isFullySynced(requireGlobal) || (requireLaptop && it.lastError.contains("Laptop:")))
     } + dao.getPendingPaymentsOnce().count {
-      !it.isFullySynced(requireGlobal) || (requireLaptop && it.lastError.contains("Laptop:"))
+      belongsToActiveUser(it.userId, currentUserId) &&
+        (!it.isFullySynced(requireGlobal) || (requireLaptop && it.lastError.contains("Laptop:")))
     } + dao.getPendingSupplierBillsOnce().count {
-      !it.isFullySynced(requireGlobal) || (requireLaptop && it.lastError.contains("Laptop:"))
+      belongsToActiveUser(it.userId, currentUserId) &&
+        (!it.isFullySynced(requireGlobal) || (requireLaptop && it.lastError.contains("Laptop:")))
     } + dao.getPendingSuppliersOnce().count {
-      !it.isFullySynced(requireGlobal) || (requireLaptop && it.lastError.contains("Laptop:"))
+      belongsToActiveUser(it.userId, currentUserId) &&
+        (!it.isFullySynced(requireGlobal) || (requireLaptop && it.lastError.contains("Laptop:")))
     }
 
     val totalSynced = syncedItems + laptopMirrorCount + globalMirrorCount
@@ -2969,8 +2896,10 @@ class SyncCoordinatorRepository(
         "Pending: $remainingPending • Laptop error: $laptopMirrorError"
       laptopMirrorError != null ->
         "Laptop sync error: $laptopMirrorError"
-      globalMirrorError != null && remainingPending > 0 ->
-        "Pending: $remainingPending • Cloud error: $globalMirrorError"
+      effectiveCloudError != null && remainingPending > 0 ->
+        "Pending: $remainingPending • Cloud error: $effectiveCloudError"
+      effectiveCloudError != null ->
+        "Cloud error: $effectiveCloudError"
       isLocalTestMode && requireGlobal && remainingPending > 0 ->
         "$remainingPending pending on phone • Sign in with Google for Cloud sync"
       remainingPending > 0 ->
@@ -2990,22 +2919,436 @@ class SyncCoordinatorRepository(
     )
   }
 
+  private suspend fun mirrorToLaptopServer(settings: ServerSettings): Pair<Int, String?> {
+    var laptopMirrorCount = 0
+    var laptopMirrorError: String? = null
+
+    val allShops = LinkedHashMap<String, Shop>()
+    dao.observeCachedShops().first()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+      .forEach { entity ->
+        val s = entity.toDomainShop().copy(userId = currentUserId)
+        allShops[s.id.ifBlank { s.shopCode }] = s
+      }
+    runCatching {
+      withTimeoutOrNull(1200L) { primary.observeShops(currentUserId).first() }
+    }.getOrNull().orEmpty().forEach { s ->
+      val key = s.id.ifBlank { s.shopCode }
+      val existing = allShops[key]
+      if (existing == null || s.updatedAtMillis() >= existing.updatedAtMillis()) {
+        allShops[key] = s
+      }
+    }
+    for (s in allShops.values) {
+      val pushRes = laptopClient.pushShop(settings.laptopServerUrl, settings.laptopApiToken, s)
+      if (pushRes.isSuccess) {
+        laptopMirrorCount++
+      } else if (laptopMirrorError == null) {
+        laptopMirrorError = pushRes.exceptionOrNull()?.localizedMessage ?: "Laptop unreachable"
+      }
+    }
+
+    val pendingDeleteKeys = dao.getPendingOrdersOnce()
+      .filter { it.pendingDelete }
+      .flatMap { listOfNotNull(it.localId.takeIf { id -> id.isNotBlank() }, it.orderCode.takeIf { c -> c.isNotBlank() }) }
+      .toSet()
+    val allOrders = LinkedHashMap<String, OrderRecord>()
+    dao.observeCachedOrders().first()
+      .filter { belongsToActiveUser(it.userId, currentUserId) && it.id !in pendingDeleteKeys && it.orderCode !in pendingDeleteKeys }
+      .forEach { entity ->
+        val o = entity.toDomainOrder().copy(userId = currentUserId)
+        allOrders[o.id.ifBlank { o.orderCode }] = o
+      }
+    runCatching {
+      withTimeoutOrNull(1200L) { primary.observeOrders(currentUserId).first() }
+    }.getOrNull().orEmpty()
+      .filter { it.id !in pendingDeleteKeys && it.orderCode !in pendingDeleteKeys }
+      .forEach { o ->
+        val key = o.id.ifBlank { o.orderCode }
+        val existing = allOrders[key]
+        if (existing == null || o.updatedAtMillis() >= existing.updatedAtMillis()) {
+          allOrders[key] = o
+        }
+      }
+    for (o in allOrders.values) {
+      val pushRes = laptopClient.pushOrder(settings.laptopServerUrl, settings.laptopApiToken, o)
+      if (pushRes.isSuccess) {
+        laptopMirrorCount++
+      } else if (laptopMirrorError == null) {
+        laptopMirrorError = pushRes.exceptionOrNull()?.localizedMessage ?: "Laptop unreachable"
+      }
+    }
+
+    val routesToPush = dao.getRoutesOnce().ifEmpty {
+      RoutesCatalog.starterRoutes.map { DeliveryRouteEntity.fromDomainRoute(it) }
+    }
+    for (routeEntity in routesToPush) {
+      val routeRes = laptopClient.pushRoute(
+        settings.laptopServerUrl,
+        settings.laptopApiToken,
+        routeEntity.toDomainRoute(),
+      )
+      if (routeRes.isSuccess) {
+        laptopMirrorCount++
+      } else if (laptopMirrorError == null) {
+        laptopMirrorError = routeRes.exceptionOrNull()?.localizedMessage ?: "Laptop route push failed"
+      }
+    }
+
+    // Mirror Products, Payments, SupplierBills & Suppliers to Laptop Server
+    val allProducts = LinkedHashMap<String, Product>()
+    dao.observeCachedProducts().first()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+      .forEach { e ->
+        val p = e.toDomainProduct().copy(userId = currentUserId)
+        allProducts[p.id.ifBlank { p.productCode }] = p
+      }
+    runCatching { withTimeoutOrNull(1200L) { primary.observeProducts(currentUserId).first() } }
+      .getOrNull().orEmpty().forEach { p ->
+        val key = p.id.ifBlank { p.productCode }
+        val existing = allProducts[key]
+        if (existing == null || p.updatedAtMillis() >= existing.updatedAtMillis()) allProducts[key] = p
+      }
+    for (p in allProducts.values) {
+      val pushRes = laptopClient.pushProduct(settings.laptopServerUrl, settings.laptopApiToken, p)
+      if (pushRes.isSuccess) laptopMirrorCount++ else if (laptopMirrorError == null) {
+        laptopMirrorError = pushRes.exceptionOrNull()?.localizedMessage
+      }
+    }
+
+    val allPayments = LinkedHashMap<String, PaymentTransaction>()
+    dao.observeCachedPayments().first()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+      .forEach { e ->
+        val pay = e.toDomainPayment().copy(userId = currentUserId)
+        allPayments[pay.id.ifBlank { pay.receiptCode }] = pay
+      }
+    runCatching { withTimeoutOrNull(1200L) { primary.observePayments(currentUserId).first() } }
+      .getOrNull().orEmpty().forEach { pay ->
+        val key = pay.id.ifBlank { pay.receiptCode }
+        val existing = allPayments[key]
+        if (existing == null || pay.updatedAtMillis() >= existing.updatedAtMillis()) allPayments[key] = pay
+      }
+    for (pay in allPayments.values) {
+      val pushRes = laptopClient.pushPayment(settings.laptopServerUrl, settings.laptopApiToken, pay)
+      if (pushRes.isSuccess) laptopMirrorCount++ else if (laptopMirrorError == null) {
+        laptopMirrorError = pushRes.exceptionOrNull()?.localizedMessage
+      }
+    }
+
+    val allBills = LinkedHashMap<String, SupplierBill>()
+    dao.observeCachedSupplierBills().first()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+      .forEach { e ->
+        val b = e.toDomainBill().copy(userId = currentUserId)
+        allBills[b.id.ifBlank { b.billNumber }] = b
+      }
+    runCatching { withTimeoutOrNull(1200L) { primary.observeSupplierBills(currentUserId).first() } }
+      .getOrNull().orEmpty().forEach { b ->
+        val key = b.id.ifBlank { b.billNumber }
+        val existing = allBills[key]
+        if (existing == null || b.updatedAtMillis() >= existing.updatedAtMillis()) allBills[key] = b
+      }
+    for (b in allBills.values) {
+      val pushRes = laptopClient.pushSupplierBill(settings.laptopServerUrl, settings.laptopApiToken, b)
+      if (pushRes.isSuccess) laptopMirrorCount++ else if (laptopMirrorError == null) {
+        laptopMirrorError = pushRes.exceptionOrNull()?.localizedMessage
+      }
+    }
+
+    val allSuppliers = LinkedHashMap<String, Supplier>()
+    dao.observeCachedSuppliers().first()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+      .forEach { e ->
+        val s = e.toDomainSupplier().copy(userId = currentUserId)
+        allSuppliers[s.id.ifBlank { s.supplierCode }] = s
+      }
+    runCatching { withTimeoutOrNull(1200L) { primary.observeSuppliers(currentUserId).first() } }
+      .getOrNull().orEmpty().forEach { s ->
+        val key = s.id.ifBlank { s.supplierCode }
+        val existing = allSuppliers[key]
+        if (existing == null || s.updatedAtMillis() >= existing.updatedAtMillis()) allSuppliers[key] = s
+      }
+    for (s in allSuppliers.values) {
+      val pushRes = laptopClient.pushSupplier(settings.laptopServerUrl, settings.laptopApiToken, s)
+      if (pushRes.isSuccess) laptopMirrorCount++ else if (laptopMirrorError == null) {
+        laptopMirrorError = pushRes.exceptionOrNull()?.localizedMessage
+      }
+    }
+
+    val allStocks = LinkedHashMap<String, StockItem>()
+    dao.getCachedStocksOnce(currentUserId)
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+      .forEach { e ->
+        val st = e.toDomainStock().copy(userId = currentUserId)
+        allStocks[st.id.ifBlank { st.productCode }] = st
+      }
+    runCatching { withTimeoutOrNull(1200L) { primary.observeStocks(currentUserId).first() } }
+      .getOrNull().orEmpty().forEach { st ->
+        val key = st.id.ifBlank { st.productCode }
+        val existing = allStocks[key]
+        if (existing == null || st.updatedAtMillis() >= existing.updatedAtMillis()) allStocks[key] = st
+      }
+    for (st in allStocks.values) {
+      val pushRes = laptopClient.pushStock(settings.laptopServerUrl, settings.laptopApiToken, st)
+      if (pushRes.isSuccess) laptopMirrorCount++ else if (laptopMirrorError == null) {
+        laptopMirrorError = pushRes.exceptionOrNull()?.localizedMessage
+      }
+    }
+
+    for (hub in configStore.getCurrentHubs()) {
+      val pushRes = laptopClient.pushHub(settings.laptopServerUrl, settings.laptopApiToken, hub)
+      if (pushRes.isSuccess) laptopMirrorCount++ else if (laptopMirrorError == null) {
+        laptopMirrorError = pushRes.exceptionOrNull()?.localizedMessage
+      }
+    }
+
+    return laptopMirrorCount to laptopMirrorError
+  }
+
+  private suspend fun mirrorToGlobalCloud(
+    cloud: RemoteCloudAdapter,
+    seedCloudError: String?,
+  ): Pair<Int, String?> {
+    if (!isOnlineProvider()) {
+      return 0 to "No internet"
+    }
+
+    var globalMirrorCount = 0
+    var globalMirrorError: String? = null
+
+    val globalPendingDeleteKeys = dao.getPendingOrdersOnce()
+      .filter { it.pendingDelete }
+      .flatMap {
+        listOfNotNull(
+          it.localId.takeIf { id -> id.isNotBlank() },
+          canonicalCloudId(it.localId).takeIf { id -> id.isNotBlank() },
+          it.orderCode.takeIf { c -> c.isNotBlank() },
+        )
+      }
+      .toSet()
+
+    val existingGlobalShopsRes = cloud.fetchShopsOnce(currentUserId)
+    if (existingGlobalShopsRes.isFailure && globalMirrorError == null) {
+      val err = existingGlobalShopsRes.exceptionOrNull()
+      globalMirrorError = formatCloudErrorReason(err)
+      recordCloudFailure(err)
+    }
+    val existingGlobalShops = existingGlobalShopsRes.getOrNull().orEmpty()
+      .associateBy { it.id }
+    val cachedShops = dao.observeCachedShops().first()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+    for (entity in cachedShops) {
+      val shop = normalizeForFirestore(entity.toDomainShop().copy(userId = currentUserId))
+      val targetId = canonicalCloudId(shop.id.ifBlank { shop.shopCode })
+      val remote = existingGlobalShops[targetId]
+      if (remote == null || entity.updatedAtMillis > remote.updatedAtMillis()) {
+        val res = cloud.upsertShop(
+          shop.copy(id = targetId),
+          isUpdate = remote != null,
+        )
+        if (res.isSuccess) {
+          globalMirrorCount++
+        } else if (globalMirrorError == null) {
+          val err = res.exceptionOrNull()
+          globalMirrorError = formatCloudErrorReason(err)
+          recordCloudFailure(err)
+        }
+      }
+    }
+
+    val existingGlobalOrdersRes = cloud.fetchOrdersOnce(currentUserId)
+    if (existingGlobalOrdersRes.isFailure && globalMirrorError == null) {
+      val err = existingGlobalOrdersRes.exceptionOrNull()
+      globalMirrorError = formatCloudErrorReason(err)
+      recordCloudFailure(err)
+    }
+    val existingGlobalOrderIds = existingGlobalOrdersRes.getOrNull().orEmpty()
+      .map { it.id }.toSet()
+    val cachedOrders = dao.observeCachedOrders().first()
+      .filter {
+        belongsToActiveUser(it.userId, currentUserId) &&
+          it.id !in globalPendingDeleteKeys &&
+          canonicalCloudId(it.id) !in globalPendingDeleteKeys &&
+          it.orderCode !in globalPendingDeleteKeys
+      }
+    for (entity in cachedOrders) {
+      val orderId = canonicalCloudId(entity.id.ifBlank { entity.orderCode })
+      if (!existingGlobalOrderIds.contains(orderId)) {
+        val res = cloud.placeRawOrderWithHub(
+          orderDocId = orderId,
+          orderCode = entity.orderCode.ifBlank { "ORD-${System.currentTimeMillis() % 9000 + 1000}" },
+          shopId = canonicalCloudId(entity.shopId.ifBlank { entity.shopCode.ifBlank { "shop_unknown" } }),
+          shopCode = entity.shopCode.ifBlank { "SHP-000" },
+          shopName = entity.shopName.ifBlank { "Retail Shop" },
+          routeId = entity.routeId.ifBlank { RoutesCatalog.UNALLOCATED },
+          status = entity.status.ifBlank { OrderStatus.CONFIRMED },
+          totalAmount = entity.totalAmount.coerceAtLeast(0.0),
+          itemCount = entity.itemCount.coerceAtLeast(1),
+          itemsSummary = entity.itemsSummary.ifBlank { "Order items" },
+          orderDate = entity.orderDate.ifBlank { todayString() },
+          note = entity.note,
+          hubId = HubCatalog.normalizeHubId(entity.hubId),
+        )
+        if (res.isSuccess) {
+          globalMirrorCount++
+        } else if (globalMirrorError == null) {
+          val err = res.exceptionOrNull()
+          globalMirrorError = formatCloudErrorReason(err)
+          recordCloudFailure(err)
+        }
+      }
+    }
+
+    val existingGlobalProductsRes = cloud.fetchProductsOnce(currentUserId)
+    if (existingGlobalProductsRes.isFailure && globalMirrorError == null) {
+      val err = existingGlobalProductsRes.exceptionOrNull()
+      globalMirrorError = formatCloudErrorReason(err)
+      recordCloudFailure(err)
+    }
+    val existingGlobalProducts = existingGlobalProductsRes.getOrNull().orEmpty()
+      .associateBy { it.id }
+    val cachedProducts = dao.observeCachedProducts().first()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+    for (entity in cachedProducts) {
+      val prod = normalizeProductForFirestore(entity.toDomainProduct().copy(userId = currentUserId))
+      val targetId = prod.id.ifBlank { prod.productCode }
+      val remote = existingGlobalProducts[targetId]
+      if (remote == null || entity.updatedAtMillis > remote.updatedAtMillis()) {
+        val res = cloud.upsertProduct(prod.copy(id = targetId), isUpdate = remote != null)
+        if (res.isSuccess) globalMirrorCount++ else if (globalMirrorError == null) {
+          val err = res.exceptionOrNull()
+          globalMirrorError = formatCloudErrorReason(err)
+          recordCloudFailure(err)
+        }
+      }
+    }
+
+    val existingGlobalPaymentsRes = cloud.fetchPaymentsOnce(currentUserId)
+    if (existingGlobalPaymentsRes.isFailure && globalMirrorError == null) {
+      val err = existingGlobalPaymentsRes.exceptionOrNull()
+      globalMirrorError = formatCloudErrorReason(err)
+      recordCloudFailure(err)
+    }
+    val existingGlobalPaymentIds = existingGlobalPaymentsRes.getOrNull().orEmpty()
+      .map { it.id }.toSet()
+    val cachedPayments = dao.observeCachedPayments().first()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+    for (entity in cachedPayments) {
+      val pay = normalizePaymentForFirestore(entity.toDomainPayment().copy(userId = currentUserId))
+      val targetId = pay.id.ifBlank { pay.receiptCode }
+      if (!existingGlobalPaymentIds.contains(targetId)) {
+        val res = cloud.upsertPayment(pay.copy(id = targetId), isUpdate = false)
+        if (res.isSuccess) globalMirrorCount++ else if (globalMirrorError == null) {
+          val err = res.exceptionOrNull()
+          globalMirrorError = formatCloudErrorReason(err)
+          recordCloudFailure(err)
+        }
+      }
+    }
+
+    val existingGlobalBillsRes = cloud.fetchSupplierBillsOnce(currentUserId)
+    if (existingGlobalBillsRes.isFailure && globalMirrorError == null) {
+      val err = existingGlobalBillsRes.exceptionOrNull()
+      globalMirrorError = formatCloudErrorReason(err)
+      recordCloudFailure(err)
+    }
+    val existingGlobalBills = existingGlobalBillsRes.getOrNull().orEmpty()
+      .associateBy { it.id }
+    val cachedBills = dao.observeCachedSupplierBills().first()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+    for (entity in cachedBills) {
+      val bill = normalizeSupplierBillForFirestore(entity.toDomainBill().copy(userId = currentUserId))
+      val targetId = bill.id.ifBlank { bill.billNumber }
+      val remote = existingGlobalBills[targetId]
+      if (remote == null || entity.updatedAtMillis > remote.updatedAtMillis()) {
+        val res = cloud.upsertSupplierBill(bill.copy(id = targetId), isUpdate = remote != null)
+        if (res.isSuccess) globalMirrorCount++ else if (globalMirrorError == null) {
+          val err = res.exceptionOrNull()
+          globalMirrorError = formatCloudErrorReason(err)
+          recordCloudFailure(err)
+        }
+      }
+    }
+
+    val existingGlobalSuppliersRes = cloud.fetchSuppliersOnce(currentUserId)
+    if (existingGlobalSuppliersRes.isFailure && globalMirrorError == null) {
+      val err = existingGlobalSuppliersRes.exceptionOrNull()
+      globalMirrorError = formatCloudErrorReason(err)
+      recordCloudFailure(err)
+    }
+    val existingGlobalSuppliers = existingGlobalSuppliersRes.getOrNull().orEmpty()
+      .associateBy { it.id }
+    val cachedSuppliers = dao.observeCachedSuppliers().first()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+    for (entity in cachedSuppliers) {
+      val sup = normalizeSupplierForFirestore(entity.toDomainSupplier().copy(userId = currentUserId))
+      val targetId = sup.id.ifBlank { sup.supplierCode }
+      val remote = existingGlobalSuppliers[targetId]
+      if (remote == null || entity.updatedAtMillis > remote.updatedAtMillis()) {
+        val res = cloud.upsertSupplier(sup.copy(id = targetId), isUpdate = remote != null)
+        if (res.isSuccess) globalMirrorCount++ else if (globalMirrorError == null) {
+          val err = res.exceptionOrNull()
+          globalMirrorError = formatCloudErrorReason(err)
+          recordCloudFailure(err)
+        }
+      }
+    }
+
+    val existingGlobalRoutesRes = cloud.fetchRoutesOnce(currentUserId)
+    if (existingGlobalRoutesRes.isFailure && globalMirrorError == null) {
+      val err = existingGlobalRoutesRes.exceptionOrNull()
+      globalMirrorError = formatCloudErrorReason(err)
+      recordCloudFailure(err)
+    }
+    val existingGlobalRouteIds = existingGlobalRoutesRes.getOrNull().orEmpty()
+      .map { it.id }.toSet()
+    val roomRoutes = dao.getRoutesOnce()
+    for (entity in roomRoutes) {
+      val route = normalizeRouteForFirestore(entity.toDomainRoute())
+      if (!existingGlobalRouteIds.contains(route.id)) {
+        val res = cloud.upsertRoute(route, isUpdate = false)
+        if (res.isSuccess) globalMirrorCount++ else if (globalMirrorError == null) {
+          val err = res.exceptionOrNull()
+          globalMirrorError = formatCloudErrorReason(err)
+          recordCloudFailure(err)
+        }
+      }
+    }
+
+    if (globalMirrorError == null && seedCloudError == null) {
+      clearCloudError()
+    }
+    return globalMirrorCount to globalMirrorError
+  }
+
   suspend fun pullFromLaptopServer(): PullRunResult = syncMutex.withLock {
     val settings = configStore.getCurrentSettings()
     if (!settings.laptopServerEnabled || settings.laptopServerUrl.isBlank()) {
       return@withLock PullRunResult(0, 0, 0, "Enable Laptop Local Server first")
     }
 
-    val shopsRes = laptopClient.fetchShops(settings.laptopServerUrl, settings.laptopApiToken)
-    if (shopsRes.isFailure) {
-      val err = shopsRes.exceptionOrNull()?.localizedMessage ?: "Failed to pull from laptop server"
-      configStore.recordSyncOutcome(err)
-      return@withLock PullRunResult(0, 0, 0, err)
+    val requireGlobalForGuard = settings.globalSyncEnabled && !isLocalTestMode
+    val failedTypes = mutableListOf<String>()
+
+    fun <T> recordPullResult(label: String, res: Result<List<T>>): List<T> {
+      return res.getOrElse { err ->
+        val reason = err.localizedMessage?.take(80)?.ifBlank { "error" } ?: "error"
+        failedTypes += "$label ($reason)"
+        emptyList()
+      }
     }
 
-    val requireGlobalForGuard = settings.globalSyncEnabled && !isLocalTestMode
+    // 1. Pull hubs first and add any missing hubs without overwriting existing or changing active hub
+    val hubsRes = laptopClient.fetchHubs(settings.laptopServerUrl, settings.laptopApiToken)
+    val laptopHubs = recordPullResult("hubs", hubsRes)
+    if (laptopHubs.isNotEmpty()) {
+      configStore.addMissingHubs(laptopHubs)
+    }
 
-    val laptopShops = shopsRes.getOrNull().orEmpty()
+    // 2. Pull all remaining record types independently so failures are never hidden
+    val shopsRes = laptopClient.fetchShops(settings.laptopServerUrl, settings.laptopApiToken)
+    val laptopShops = recordPullResult("shops", shopsRes)
     val unsyncedShopIds = dao.getPendingShopsOnce()
       .filter { !it.isFullySynced(requireGlobalForGuard, requireLocalServer = true) }
       .flatMap { listOfNotNull(it.localId, it.remoteShopId.takeIf { r -> r.isNotBlank() }) }
@@ -3028,9 +3371,10 @@ class SyncCoordinatorRepository(
       .filter { !it.isFullySynced(requireGlobalForGuard, requireLocalServer = true) }
       .flatMap { listOfNotNull(it.localId, it.orderCode.takeIf { c -> c.isNotBlank() }) }
       .toSet()
-    val laptopOrders = laptopClient.fetchOrders(settings.laptopServerUrl, settings.laptopApiToken)
-      .getOrNull().orEmpty()
-      .filter { it.id !in pendingDeleteKeys && it.orderCode !in pendingDeleteKeys }
+    val laptopOrders = recordPullResult(
+      "orders",
+      laptopClient.fetchOrders(settings.laptopServerUrl, settings.laptopApiToken),
+    ).filter { it.id !in pendingDeleteKeys && it.orderCode !in pendingDeleteKeys }
     val safeLaptopOrders = laptopOrders.filter { it.id !in unsyncedOrderIds && it.orderCode !in unsyncedOrderIds }
     if (safeLaptopOrders.isNotEmpty()) {
       dao.upsertCachedOrders(
@@ -3040,8 +3384,10 @@ class SyncCoordinatorRepository(
       )
     }
 
-    val laptopRoutes = laptopClient.fetchRoutes(settings.laptopServerUrl, settings.laptopApiToken)
-      .getOrNull().orEmpty()
+    val laptopRoutes = recordPullResult(
+      "routes",
+      laptopClient.fetchRoutes(settings.laptopServerUrl, settings.laptopApiToken),
+    )
     if (laptopRoutes.isNotEmpty()) {
       val unsyncedRouteIds = dao.getPendingRoutesOnce()
         .filter { !it.isFullySynced(requireGlobalForGuard, requireLocalServer = true) }
@@ -3056,12 +3402,35 @@ class SyncCoordinatorRepository(
       }
     }
 
+    val unsyncedStockIds = dao.getPendingStockUpdatesOnce()
+      .filter { requireGlobalForGuard && !it.globalSynced }
+      .flatMap { listOf(it.stockId, canonicalCloudId(it.stockId)) }
+      .toSet()
+    val laptopStocks = recordPullResult(
+      "stocks",
+      laptopClient.fetchStocks(settings.laptopServerUrl, settings.laptopApiToken),
+    )
+    val safeLaptopStocks = laptopStocks.filter { st ->
+      val key = st.id.ifBlank { st.productCode }
+      key !in unsyncedStockIds && canonicalCloudId(key) !in unsyncedStockIds
+    }
+    if (safeLaptopStocks.isNotEmpty()) {
+      dao.upsertCachedStocks(
+        safeLaptopStocks.map { CachedStockEntity.fromDomainStock(it, fallbackUserId = currentUserId) }
+      )
+      if (isLocalTestMode) {
+        safeLaptopStocks.forEach { (primary as? LocalTestRepository)?.upsertStockExact(it) }
+      }
+    }
+
     val unsyncedProductIds = dao.getPendingProductsOnce()
       .filter { !it.isFullySynced(requireGlobalForGuard) }
       .flatMap { listOfNotNull(it.localId, it.remoteProductId.takeIf { r -> r.isNotBlank() }) }
       .toSet()
-    val laptopProducts = laptopClient.fetchProducts(settings.laptopServerUrl, settings.laptopApiToken)
-      .getOrNull().orEmpty()
+    val laptopProducts = recordPullResult(
+      "products",
+      laptopClient.fetchProducts(settings.laptopServerUrl, settings.laptopApiToken),
+    )
     val safeLaptopProducts = laptopProducts.filter { it.id !in unsyncedProductIds }
     if (safeLaptopProducts.isNotEmpty()) {
       dao.upsertCachedProducts(
@@ -3073,8 +3442,10 @@ class SyncCoordinatorRepository(
       .filter { !it.isFullySynced(requireGlobalForGuard) }
       .flatMap { listOfNotNull(it.localId, it.remotePaymentId.takeIf { r -> r.isNotBlank() }) }
       .toSet()
-    val laptopPayments = laptopClient.fetchPayments(settings.laptopServerUrl, settings.laptopApiToken)
-      .getOrNull().orEmpty()
+    val laptopPayments = recordPullResult(
+      "payments",
+      laptopClient.fetchPayments(settings.laptopServerUrl, settings.laptopApiToken),
+    )
     val safeLaptopPayments = laptopPayments.filter { it.id !in unsyncedPaymentIds }
     if (safeLaptopPayments.isNotEmpty()) {
       dao.upsertCachedPayments(
@@ -3086,8 +3457,10 @@ class SyncCoordinatorRepository(
       .filter { !it.isFullySynced(requireGlobalForGuard) }
       .flatMap { listOfNotNull(it.localId, it.remoteBillId.takeIf { r -> r.isNotBlank() }) }
       .toSet()
-    val laptopSupplierBills = laptopClient.fetchSupplierBills(settings.laptopServerUrl, settings.laptopApiToken)
-      .getOrNull().orEmpty()
+    val laptopSupplierBills = recordPullResult(
+      "supplier bills",
+      laptopClient.fetchSupplierBills(settings.laptopServerUrl, settings.laptopApiToken),
+    )
     val safeLaptopBills = laptopSupplierBills.filter { it.id !in unsyncedBillIds }
     if (safeLaptopBills.isNotEmpty()) {
       dao.upsertCachedSupplierBills(
@@ -3099,8 +3472,10 @@ class SyncCoordinatorRepository(
       .filter { !it.isFullySynced(requireGlobalForGuard) }
       .flatMap { listOfNotNull(it.localId, it.remoteSupplierId.takeIf { r -> r.isNotBlank() }) }
       .toSet()
-    val laptopSuppliers = laptopClient.fetchSuppliers(settings.laptopServerUrl, settings.laptopApiToken)
-      .getOrNull().orEmpty()
+    val laptopSuppliers = recordPullResult(
+      "suppliers",
+      laptopClient.fetchSuppliers(settings.laptopServerUrl, settings.laptopApiToken),
+    )
     val safeLaptopSuppliers = laptopSuppliers.filter { it.id !in unsyncedSupplierIds }
     if (safeLaptopSuppliers.isNotEmpty()) {
       dao.upsertCachedSuppliers(
@@ -3108,7 +3483,7 @@ class SyncCoordinatorRepository(
       )
     }
 
-    // Mirror pulled laptop data up to Global Server if authenticated & online
+    // 3. Mirror pulled laptop data up to Global Server if authenticated & online
     var pushedToGlobal = 0
     val cloud = cloudAdapter
     if (settings.globalSyncEnabled && !isLocalTestMode && cloud != null && isOnlineProvider()) {
@@ -3141,6 +3516,23 @@ class SyncCoordinatorRepository(
             orderDate = order.orderDate.ifBlank { todayString() },
             note = order.note,
             hubId = HubCatalog.normalizeHubId(order.hubId),
+          )
+          if (res.isSuccess) pushedToGlobal++
+        }
+      }
+
+      val existingStockIds = cloud.fetchStocksOnce(currentUserId).getOrNull()
+        ?.map { canonicalCloudId(it.id.ifBlank { it.productCode }) }?.toSet().orEmpty()
+      for (stock in safeLaptopStocks) {
+        val targetStockId = canonicalCloudId(stock.id.ifBlank { stock.productCode })
+        if (!existingStockIds.contains(targetStockId)) {
+          val res = cloud.upsertStock(
+            stock.copy(
+              id = targetStockId,
+              userId = currentUserId,
+              hubId = HubCatalog.normalizeHubId(stock.hubId),
+            ),
+            isUpdate = false,
           )
           if (res.isSuccess) pushedToGlobal++
         }
@@ -3188,8 +3580,15 @@ class SyncCoordinatorRepository(
       }
     }
 
+    val countsSummary =
+      "${laptopHubs.size} hubs, ${laptopShops.size} shops, ${laptopOrders.size} orders, " +
+        "${laptopRoutes.size} routes, ${laptopStocks.size} stocks, ${laptopProducts.size} products, " +
+        "${laptopPayments.size} payments, ${laptopSupplierBills.size} supplier bills, ${laptopSuppliers.size} suppliers"
     val msg = buildString {
-      append("Pulled ${laptopShops.size} shops & ${laptopOrders.size} orders from laptop")
+      if (failedTypes.isNotEmpty()) {
+        append("Pull incomplete — failed: ${failedTypes.joinToString(", ")} • ")
+      }
+      append("Pulled $countsSummary from laptop")
       if (pushedToGlobal > 0) append(" • Synced $pushedToGlobal to Global Cloud")
     }
     configStore.recordSyncOutcome(msg)
@@ -3199,6 +3598,14 @@ class SyncCoordinatorRepository(
       ordersPulled = laptopOrders.size,
       pushedToGlobal = pushedToGlobal,
       message = msg,
+      hubsPulled = laptopHubs.size,
+      routesPulled = laptopRoutes.size,
+      stocksPulled = laptopStocks.size,
+      productsPulled = laptopProducts.size,
+      paymentsPulled = laptopPayments.size,
+      supplierBillsPulled = laptopSupplierBills.size,
+      suppliersPulled = laptopSuppliers.size,
+      failedTypes = failedTypes.toList(),
     )
   }
 
@@ -4067,15 +4474,263 @@ class SyncCoordinatorRepository(
     )
   }
 
+  suspend fun captureAllHubsSnapshot(): DmcDatasetSnapshot {
+    val hubs = configStore.getCurrentHubs()
+    val settings = configStore.getCurrentSettings()
+    val requireGlobal = settings.globalSyncEnabled
+    val requireLaptop = settings.laptopServerEnabled && settings.laptopServerUrl.isNotBlank()
+
+    val routesById = LinkedHashMap<String, DeliveryRoute>()
+    dao.getRoutesOnce().forEach { r -> routesById[r.id] = r.toDomainRoute() }
+    runCatching { withTimeoutOrNull(1200L) { primary.observeRoutes().first() } }
+      .getOrNull().orEmpty().forEach { r ->
+        if (r.id !in routesById) routesById[r.id] = r
+      }
+    dao.getPendingRoutesOnce()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+      .forEach { p ->
+        if (p.routeId !in routesById || !p.isFullySynced(requireGlobal, requireLaptop)) {
+          routesById[p.routeId] = p.toDomainRoute()
+        }
+      }
+
+    val shopsById = LinkedHashMap<String, Shop>()
+    dao.observeCachedShops().first()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+      .forEach { e ->
+        val s = e.toDomainShop()
+        shopsById[s.id.ifBlank { s.shopCode }] = s
+      }
+    runCatching { withTimeoutOrNull(1200L) { primary.observeShops(currentUserId).first() } }
+      .getOrNull().orEmpty().forEach { s ->
+        val key = s.id.ifBlank { s.shopCode }
+        val existing = shopsById[key]
+        if (existing == null || s.updatedAtMillis() >= existing.updatedAtMillis()) shopsById[key] = s
+      }
+    dao.getPendingShopsOnce()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+      .forEach { p ->
+        val d = p.toDomainShop(pendingSync = !p.isFullySynced(requireGlobal, requireLaptop))
+        val key = d.id.ifBlank { d.shopCode }
+        val existing = shopsById[key]
+        if (existing == null || !p.isFullySynced(requireGlobal, requireLaptop) || p.updatedAtMillis >= existing.updatedAtMillis()) {
+          shopsById[key] = d
+        }
+      }
+
+    val pendingDeleteOrderKeys = dao.getPendingOrdersOnce()
+      .filter { it.pendingDelete }
+      .flatMap { listOfNotNull(it.localId.takeIf { id -> id.isNotBlank() }, it.orderCode.takeIf { c -> c.isNotBlank() }) }
+      .toSet()
+    val ordersById = LinkedHashMap<String, OrderRecord>()
+    dao.observeCachedOrders().first()
+      .filter { belongsToActiveUser(it.userId, currentUserId) && it.id !in pendingDeleteOrderKeys && it.orderCode !in pendingDeleteOrderKeys }
+      .forEach { e ->
+        val o = e.toDomainOrder()
+        ordersById[o.id.ifBlank { o.orderCode }] = o
+      }
+    runCatching { withTimeoutOrNull(1200L) { primary.observeOrders(currentUserId).first() } }
+      .getOrNull().orEmpty()
+      .filter { it.id !in pendingDeleteOrderKeys && it.orderCode !in pendingDeleteOrderKeys }
+      .forEach { o ->
+        val key = o.id.ifBlank { o.orderCode }
+        val existing = ordersById[key]
+        if (existing == null || o.updatedAtMillis() >= existing.updatedAtMillis()) ordersById[key] = o
+      }
+    dao.getPendingOrdersOnce()
+      .filter { belongsToActiveUser(it.userId, currentUserId) && !it.pendingDelete }
+      .forEach { p ->
+        val d = p.toDomainOrder(pendingSync = !p.isFullySynced(requireGlobal, requireLaptop))
+        val key = d.id.ifBlank { d.orderCode }
+        val existing = ordersById[key]
+        if (existing == null || !p.isFullySynced(requireGlobal, requireLaptop) || p.createdAtMillis >= existing.updatedAtMillis()) {
+          ordersById[key] = d
+        }
+      }
+
+    val stocksById = LinkedHashMap<String, StockItem>()
+    dao.getCachedStocksOnce(currentUserId)
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+      .forEach { e ->
+        val st = e.toDomainStock()
+        stocksById[st.id.ifBlank { st.productCode }] = st
+      }
+    runCatching { withTimeoutOrNull(1200L) { primary.observeStocks(currentUserId).first() } }
+      .getOrNull().orEmpty().forEach { st ->
+        val key = st.id.ifBlank { st.productCode }
+        val existing = stocksById[key]
+        if (existing == null || st.updatedAtMillis() >= existing.updatedAtMillis()) stocksById[key] = st
+      }
+
+    val productsById = LinkedHashMap<String, Product>()
+    dao.getCachedProductsOnce()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+      .forEach { e ->
+        val p = e.toDomainProduct()
+        productsById[p.id.ifBlank { p.productCode }] = p
+      }
+    runCatching { withTimeoutOrNull(1200L) { primary.observeProducts(currentUserId).first() } }
+      .getOrNull().orEmpty().forEach { p ->
+        val key = p.id.ifBlank { p.productCode }
+        val existing = productsById[key]
+        if (existing == null || p.updatedAtMillis() >= existing.updatedAtMillis()) productsById[key] = p
+      }
+    dao.getPendingProductsOnce()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+      .forEach { p ->
+        val d = p.toDomainProduct(pendingSync = !p.isFullySynced(requireGlobal))
+        val key = d.id.ifBlank { d.productCode }
+        val existing = productsById[key]
+        if (existing == null || !p.isFullySynced(requireGlobal) || p.updatedAtMillis >= existing.updatedAtMillis()) {
+          productsById[key] = d
+        }
+      }
+
+    val paymentsById = LinkedHashMap<String, PaymentTransaction>()
+    dao.getCachedPaymentsOnce()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+      .forEach { e ->
+        val pay = e.toDomainPayment()
+        paymentsById[pay.id.ifBlank { pay.receiptCode }] = pay
+      }
+    runCatching { withTimeoutOrNull(1200L) { primary.observePayments(currentUserId).first() } }
+      .getOrNull().orEmpty().forEach { pay ->
+        val key = pay.id.ifBlank { pay.receiptCode }
+        val existing = paymentsById[key]
+        if (existing == null || pay.updatedAtMillis() >= existing.updatedAtMillis()) paymentsById[key] = pay
+      }
+    dao.getPendingPaymentsOnce()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+      .forEach { p ->
+        val d = p.toDomainPayment(pendingSync = !p.isFullySynced(requireGlobal))
+        val key = d.id.ifBlank { d.receiptCode }
+        val existing = paymentsById[key]
+        if (existing == null || !p.isFullySynced(requireGlobal) || p.updatedAtMillis >= existing.updatedAtMillis()) {
+          paymentsById[key] = d
+        }
+      }
+
+    val billsById = LinkedHashMap<String, SupplierBill>()
+    dao.getCachedSupplierBillsOnce()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+      .forEach { e ->
+        val b = e.toDomainBill()
+        billsById[b.id.ifBlank { b.billNumber }] = b
+      }
+    runCatching { withTimeoutOrNull(1200L) { primary.observeSupplierBills(currentUserId).first() } }
+      .getOrNull().orEmpty().forEach { b ->
+        val key = b.id.ifBlank { b.billNumber }
+        val existing = billsById[key]
+        if (existing == null || b.updatedAtMillis() >= existing.updatedAtMillis()) billsById[key] = b
+      }
+    dao.getPendingSupplierBillsOnce()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+      .forEach { p ->
+        val d = p.toDomainBill(pendingSync = !p.isFullySynced(requireGlobal))
+        val key = d.id.ifBlank { d.billNumber }
+        val existing = billsById[key]
+        if (existing == null || !p.isFullySynced(requireGlobal) || p.updatedAtMillis >= existing.updatedAtMillis()) {
+          billsById[key] = d
+        }
+      }
+
+    val suppliersById = LinkedHashMap<String, Supplier>()
+    dao.getCachedSuppliersOnce()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+      .forEach { e ->
+        val s = e.toDomainSupplier()
+        suppliersById[s.id.ifBlank { s.supplierCode }] = s
+      }
+    runCatching { withTimeoutOrNull(1200L) { primary.observeSuppliers(currentUserId).first() } }
+      .getOrNull().orEmpty().forEach { s ->
+        val key = s.id.ifBlank { s.supplierCode }
+        val existing = suppliersById[key]
+        if (existing == null || s.updatedAtMillis() >= existing.updatedAtMillis()) suppliersById[key] = s
+      }
+    dao.getPendingSuppliersOnce()
+      .filter { belongsToActiveUser(it.userId, currentUserId) }
+      .forEach { p ->
+        val d = p.toDomainSupplier(pendingSync = !p.isFullySynced(requireGlobal))
+        val key = d.id.ifBlank { d.supplierCode }
+        val existing = suppliersById[key]
+        if (existing == null || !p.isFullySynced(requireGlobal) || p.updatedAtMillis >= existing.updatedAtMillis()) {
+          suppliersById[key] = d
+        }
+      }
+
+    val tsMap = mutableMapOf<String, Long>()
+    shopsById.forEach { (k, v) -> tsMap["${DmcEntityType.SHOPS.jsonKey}:$k"] = v.updatedAtMillis() }
+    ordersById.forEach { (k, v) -> tsMap["${DmcEntityType.ORDERS.jsonKey}:$k"] = v.updatedAtMillis() }
+    stocksById.forEach { (k, v) -> tsMap["${DmcEntityType.STOCKS.jsonKey}:$k"] = v.updatedAtMillis() }
+    productsById.forEach { (k, v) -> tsMap["${DmcEntityType.PRODUCTS.jsonKey}:$k"] = v.updatedAtMillis() }
+    paymentsById.forEach { (k, v) -> tsMap["${DmcEntityType.PAYMENTS.jsonKey}:$k"] = v.updatedAtMillis() }
+    billsById.forEach { (k, v) -> tsMap["${DmcEntityType.SUPPLIER_BILLS.jsonKey}:$k"] = v.updatedAtMillis() }
+    suppliersById.forEach { (k, v) -> tsMap["${DmcEntityType.SUPPLIERS.jsonKey}:$k"] = v.updatedAtMillis() }
+
+    val now = System.currentTimeMillis()
+    return DmcDatasetSnapshot(
+      exportedAtMillis = now,
+      exportedAtIso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date(now)),
+      userId = currentUserId,
+      sourceLabel = "Live Application & Server Cache (All Hubs)",
+      routes = routesById.values.toList(),
+      shops = shopsById.values.toList(),
+      orders = ordersById.values.toList(),
+      stocks = stocksById.values.toList(),
+      products = productsById.values.toList(),
+      payments = paymentsById.values.toList(),
+      supplierBills = billsById.values.toList(),
+      suppliers = suppliersById.values.toList(),
+      updatedAtMillisByKey = tsMap,
+      hubs = hubs,
+    )
+  }
+
+  suspend fun countPendingCloudForTargets(targets: List<Pair<DmcEntityType, String>>): Int {
+    if (targets.isEmpty()) return 0
+    val settings = configStore.getCurrentSettings()
+    if (!settings.globalSyncEnabled) return 0
+    val pendingRoutes = dao.getPendingRoutesOnce().filter { !it.globalSynced }.map { it.routeId }.toSet()
+    val pendingShops = dao.getPendingShopsOnce().filter { !it.globalSynced }
+      .flatMap { listOfNotNull(it.localId, it.remoteShopId.takeIf { r -> r.isNotBlank() }) }.toSet()
+    val pendingOrders = dao.getPendingOrdersOnce().filter { !it.globalSynced }
+      .flatMap { listOfNotNull(it.localId, it.orderCode.takeIf { c -> c.isNotBlank() }) }.toSet()
+    val pendingStocks = dao.getPendingStockUpdatesOnce().filter { !it.globalSynced }
+      .flatMap { listOf(it.stockId, canonicalCloudId(it.stockId)) }.toSet()
+    val pendingProducts = dao.getPendingProductsOnce().filter { !it.globalSynced }
+      .flatMap { listOfNotNull(it.localId, it.remoteProductId.takeIf { r -> r.isNotBlank() }) }.toSet()
+    val pendingPayments = dao.getPendingPaymentsOnce().filter { !it.globalSynced }
+      .flatMap { listOfNotNull(it.localId, it.remotePaymentId.takeIf { r -> r.isNotBlank() }) }.toSet()
+    val pendingBills = dao.getPendingSupplierBillsOnce().filter { !it.globalSynced }
+      .flatMap { listOfNotNull(it.localId, it.remoteBillId.takeIf { r -> r.isNotBlank() }) }.toSet()
+    val pendingSuppliers = dao.getPendingSuppliersOnce().filter { !it.globalSynced }
+      .flatMap { listOfNotNull(it.localId, it.remoteSupplierId.takeIf { r -> r.isNotBlank() }) }.toSet()
+
+    return targets.count { (type, id) ->
+      val canonical = canonicalCloudId(id)
+      when (type) {
+        DmcEntityType.ROUTES -> id in pendingRoutes
+        DmcEntityType.SHOPS -> id in pendingShops || canonical in pendingShops
+        DmcEntityType.ORDERS -> id in pendingOrders || canonical in pendingOrders
+        DmcEntityType.STOCKS -> id in pendingStocks || canonical in pendingStocks
+        DmcEntityType.PRODUCTS -> id in pendingProducts || canonical in pendingProducts
+        DmcEntityType.PAYMENTS -> id in pendingPayments || canonical in pendingPayments
+        DmcEntityType.SUPPLIER_BILLS -> id in pendingBills || canonical in pendingBills
+        DmcEntityType.SUPPLIERS -> id in pendingSuppliers || canonical in pendingSuppliers
+      }
+    }
+  }
+
   suspend fun buildFullBackupSnapshotJson(): String {
-    val shops = observeShops(currentUserId).first()
-    val orders = observeOrders(currentUserId).first()
-    val routes = observeRoutes().first()
-    val stocks = observeStocks(currentUserId).first()
-    val products = observeProducts(currentUserId).first()
-    val payments = observePayments(currentUserId).first()
-    val supplierBills = observeSupplierBills(currentUserId).first()
-    val suppliers = observeSuppliers(currentUserId).first()
+    val snapshot = captureAllHubsSnapshot()
+    val shops = snapshot.shops
+    val orders = snapshot.orders
+    val routes = snapshot.routes
+    val stocks = snapshot.stocks
+    val products = snapshot.products
+    val payments = snapshot.payments
+    val supplierBills = snapshot.supplierBills
+    val suppliers = snapshot.suppliers
 
     val root = JSONObject()
     root.put("app", "Homely by Homie")
@@ -4084,6 +4739,7 @@ class SyncCoordinatorRepository(
     root.put("userId", currentUserId)
     root.put("activeHubId", configStore.getCurrentActiveHubId())
     root.put("mode", if (isLocalTestMode) "local_test" else "google_cloud")
+    root.put("hubs", DmcBackupEngine.encodeHubsJson(snapshot.hubs))
 
     root.put(
       "pendingCounts",
@@ -4369,7 +5025,7 @@ class SyncCoordinatorRepository(
       it.id == targetOrderId || it.id == rawId || (order.orderCode.isNotBlank() && it.orderCode == order.orderCode)
     }
     val resolvedShopId = canonicalCloudId(order.shopId.ifBlank { order.shopCode })
-    val targetHubId = resolveCreateHubId(order.hubId, configStore.getCurrentActiveHubId())
+    val targetHubId = HubCatalog.normalizeHubId(order.hubId)
     val cleanOrder = order.copy(
       id = targetOrderId,
       userId = currentUserId,

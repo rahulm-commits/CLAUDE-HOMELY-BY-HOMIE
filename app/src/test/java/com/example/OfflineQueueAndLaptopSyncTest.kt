@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.PendingShopEntity
 import com.example.data.local.ServerConfigStore
 import com.example.data.local.HomelyDatabase
 import com.example.data.model.DeliveryRoute
@@ -505,5 +506,120 @@ class OfflineQueueAndLaptopSyncTest {
     assertEquals(77, updatedStockCalls.first().second)
     assertNotNull(updatedStockCalls.first().third)
     assertEquals(0, signedInCoordinator.observePendingStockUpdates().first().size)
+  }
+
+  @Test
+  fun syncAllPending_skipsOtherUsersPendingShop_andSyncsCurrentUserShop() = runBlocking {
+    val dao = roomDb.homelyDao()
+    val now = System.currentTimeMillis()
+    val otherShop = PendingShopEntity.fromDomainShop(
+      shop = Shop(
+        id = "other_user_shop_1",
+        shopCode = "SHOP-OTH-1",
+        name = "Other User Mart",
+        ownerName = "Arjun",
+        phone = "9847001001",
+        address = "Other Street",
+        pinCode = "670001",
+        routeId = RoutesCatalog.R01_KANNUR_BANGALORE,
+      ),
+      localId = "other_user_shop_1",
+      userId = "other_user_uid",
+      isUpdate = false,
+    ).copy(
+      globalSynced = false,
+      localServerSynced = false,
+      lastError = "Previous error",
+      updatedAtMillis = now,
+    )
+    val activeShop = PendingShopEntity.fromDomainShop(
+      shop = Shop(
+        id = "active_user_shop_1",
+        shopCode = "SHOP-ACT-1",
+        name = "Active User Mart",
+        ownerName = "Priya",
+        phone = "9847002002",
+        address = "Active Street",
+        pinCode = "670002",
+        routeId = RoutesCatalog.R01_KANNUR_BANGALORE,
+      ),
+      localId = "active_user_shop_1",
+      userId = "active_user_uid",
+      isUpdate = false,
+    ).copy(
+      globalSynced = false,
+      localServerSynced = false,
+      updatedAtMillis = now,
+    )
+    dao.upsertPendingShop(otherShop)
+    dao.upsertPendingShop(activeShop)
+
+    val upsertedShopIds = mutableListOf<String>()
+    val fakeCloud = object : RemoteCloudAdapter {
+      override suspend fun upsertShop(shop: Shop, isUpdate: Boolean): Result<String> {
+        upsertedShopIds.add(shop.id)
+        return Result.success(shop.id)
+      }
+      override suspend fun updateShopRoute(shopId: String, newRouteId: String) = Result.success(Unit)
+      override suspend fun updateShopStatus(shopId: String, newStatus: String) = Result.success(Unit)
+      override suspend fun updateShopInquiryStatus(shopId: String, inquiryStatus: String, markCalledToday: Boolean) = Result.success(Unit)
+      override suspend fun placeRawOrder(
+        orderDocId: String, orderCode: String, shopId: String, shopCode: String,
+        shopName: String, routeId: String, status: String, totalAmount: Double,
+        itemCount: Int, itemsSummary: String, orderDate: String, note: String,
+      ) = Result.success(orderDocId)
+      override suspend fun updateOrderStatus(orderId: String, newStatus: String, note: String?) = Result.success(Unit)
+      override suspend fun updateOrderDetails(orderId: String, totalAmount: Double, itemCount: Int, itemsSummary: String, note: String) = Result.success(Unit)
+      override suspend fun deleteOrder(orderId: String) = Result.success(Unit)
+      override suspend fun updateStockQuantity(stockId: String, newQuantity: Int) = Result.success(Unit)
+      override suspend fun upsertProduct(product: Product, isUpdate: Boolean) = Result.success(product.id)
+      override suspend fun updateProductStatus(productId: String, newStatus: String) = Result.success(Unit)
+      override suspend fun updateProductStock(productId: String, newQuantity: Int) = Result.success(Unit)
+      override suspend fun fetchShopsOnce(userId: String) = Result.success(emptyList<Shop>())
+      override suspend fun fetchOrdersOnce(userId: String) = Result.success(emptyList<OrderRecord>())
+      override suspend fun fetchProductsOnce(userId: String) = Result.success(emptyList<Product>())
+      override suspend fun upsertPayment(payment: PaymentTransaction, isUpdate: Boolean) = Result.success(payment.id)
+      override suspend fun upsertSupplierBill(bill: SupplierBill, isUpdate: Boolean) = Result.success(bill.id)
+      override suspend fun upsertSupplier(supplier: Supplier, isUpdate: Boolean) = Result.success(supplier.id)
+      override suspend fun updateSupplierStatus(supplierId: String, newStatus: String) = Result.success(Unit)
+      override suspend fun fetchPaymentsOnce(userId: String) = Result.success(emptyList<PaymentTransaction>())
+      override suspend fun fetchSupplierBillsOnce(userId: String) = Result.success(emptyList<SupplierBill>())
+      override suspend fun fetchSuppliersOnce(userId: String) = Result.success(emptyList<Supplier>())
+      override suspend fun upsertRoute(route: DeliveryRoute, isUpdate: Boolean) = Result.success(route.id)
+      override suspend fun fetchRoutesOnce(userId: String) = Result.success(emptyList<DeliveryRoute>())
+      override suspend fun seedStarterDataIfNeeded() = Result.success(Unit)
+    }
+
+    val activeCoordinator = SyncCoordinatorRepository(
+      appContext = context,
+      primary = LocalTestRepository(),
+      dao = dao,
+      configStore = configStore,
+      laptopClient = LaptopServerClient(),
+      currentUserId = "active_user_uid",
+      isLocalTestMode = false,
+      cloudAdapter = fakeCloud,
+      isOnlineProvider = { true },
+    )
+    activeCoordinator.updateServerSettings(
+      globalSyncEnabled = true,
+      laptopServerEnabled = false,
+      laptopServerUrl = "",
+      laptopApiToken = "",
+      autoDeleteSyncedFromPhone = true,
+    )
+
+    val result = activeCoordinator.syncAllPending()
+    assertEquals(1, result.syncedCount)
+    assertEquals(0, result.remainingPendingCount)
+    assertEquals(setOf("active_user_shop_1"), upsertedShopIds.toSet())
+
+    val remainingRows = dao.getPendingShopsOnce()
+    assertEquals(1, remainingRows.size)
+    val untouched = remainingRows.first()
+    assertEquals("other_user_shop_1", untouched.localId)
+    assertEquals("other_user_uid", untouched.userId)
+    assertFalse(untouched.globalSynced)
+    assertEquals("Previous error", untouched.lastError)
   }
 }

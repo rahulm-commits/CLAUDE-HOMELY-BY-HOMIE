@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""
+r"""
 Homely by Homie Laptop Local Server (Zero-Dependency Python 3 + SQLite)
 
 Windows target folder:
@@ -27,12 +27,16 @@ Features:
 """
 
 import argparse
+import base64
 import csv
+import hmac
 import io
 import json
 import os
+import secrets
 import socket
 import sqlite3
+import sys
 import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -67,6 +71,71 @@ DATA_DIR = resolve_data_dir()
 DB_PATH = os.path.join(DATA_DIR, "homely_laptop.db")
 JSON_SNAPSHOT_PATH = os.path.join(DATA_DIR, "homely_data.json")
 CSV_SNAPSHOT_PATH = os.path.join(DATA_DIR, "homely_shops.csv")
+PASSWORD_FILE_NAME = "server_password.txt"
+MIN_PASSWORD_LENGTH = 8
+
+
+def password_file_path():
+    return os.path.join(DATA_DIR, PASSWORD_FILE_NAME)
+
+
+def password_problem(value):
+    """Return why a password cannot be used, or '' when it is fine."""
+    if len(value) < MIN_PASSWORD_LENGTH:
+        return f"Password must be at least {MIN_PASSWORD_LENGTH} characters."
+    if not all(33 <= ord(ch) <= 126 for ch in value):
+        return "Use only English letters, numbers and symbols, with no spaces."
+    return ""
+
+
+def save_password(value):
+    problem = password_problem(value)
+    if problem:
+        raise ValueError(problem)
+    path = password_file_path()
+    temp_path = path + ".tmp"
+    with open(temp_path, "w", encoding="utf-8") as f:
+        f.write(value + "\n")
+    os.replace(temp_path, path)
+
+
+def load_password():
+    """Read on every request, so a changed password works without a restart."""
+    if API_TOKEN:
+        return API_TOKEN
+    try:
+        with open(password_file_path(), "r", encoding="utf-8-sig") as f:
+            return f.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def ensure_password():
+    current = load_password()
+    if current and (API_TOKEN or not password_problem(current)):
+        return current
+    alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+    save_password("-".join("".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(3)))
+    return load_password()
+
+
+def change_password_interactive():
+    if API_TOKEN:
+        print("The password is set by the HOMELY_TOKEN environment variable. Change it there.")
+        return 1
+    print(f"Current password: {ensure_password()}")
+    new_value = input("Type the new password (or press Enter to keep it): ").strip()
+    if not new_value:
+        print("Password not changed.")
+        return 0
+    try:
+        save_password(new_value)
+    except ValueError as exc:
+        print(f"Password not changed. {exc}")
+        return 1
+    print(f"New password saved: {new_value}")
+    print("Now enter the same password in the phone app's Access Token box.")
+    return 0
 
 
 def dict_factory(cursor, row):
@@ -691,18 +760,56 @@ loadAll();
 
 
 class HomelyHandler(BaseHTTPRequestHandler):
-    def _check_auth(self):
-        if not API_TOKEN:
+    def _is_cross_site(self):
+        """True when a browser page from another website is making this request."""
+        if (self.headers.get("Sec-Fetch-Site") or "").lower() in ("cross-site", "same-site"):
             return True
+        origin = self.headers.get("Origin")
+        return bool(origin) and urlparse(origin).netloc.lower() != (self.headers.get("Host") or "").lower()
+
+    def _check_auth(self):
+        expected = load_password().encode("utf-8")
+        # The phone app sends the password in a header.
         provided = (
             self.headers.get("X-Homely-Token")
             or self.headers.get("X-SnackRoute-Token")
             or ""
         ).strip()
-        if provided != API_TOKEN:
-            self._send_json(401, {"ok": False, "error": "Invalid X-Homely-Token"})
-            return False
-        return True
+        # The web dashboard uses the browser's own sign-in box (any user name).
+        # Browsers attach that sign-in automatically, so other websites may not use it.
+        auth = self.headers.get("Authorization") or ""
+        if not provided and auth.lower().startswith("basic ") and not self._is_cross_site():
+            try:
+                provided = base64.b64decode(auth[6:].strip()).decode("utf-8").partition(":")[2].strip()
+            except ValueError:
+                provided = ""
+        # An empty or missing password file locks the server instead of opening it.
+        if expected and hmac.compare_digest(provided.encode("utf-8"), expected):
+            return True
+        if provided:
+            time.sleep(0.5)  # slows down password guessing
+        self._drain_body()
+        body = json.dumps({"ok": False, "error": "Wrong or missing laptop server password"}).encode("utf-8")
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Homely Laptop Server", charset="UTF-8"')
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
+        return False
+
+    def _drain_body(self):
+        """Read the unread upload so the phone receives the 401 instead of a dropped connection."""
+        try:
+            left = min(int(self.headers.get("Content-Length", "0")), 16 * 1024 * 1024)
+        except ValueError:
+            left = 0
+        while left > 0:
+            chunk = self.rfile.read(min(left, 65536))
+            if not chunk:
+                break
+            left -= len(chunk)
 
     def _send_json(self, code, data):
         body = json.dumps(data).encode("utf-8")
@@ -730,6 +837,8 @@ class HomelyHandler(BaseHTTPRequestHandler):
         path = parsed.path
 
         if path == "/":
+            if not self._check_auth():
+                return
             html = DASHBOARD_HTML.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1229,6 +1338,7 @@ def main():
     parser = argparse.ArgumentParser(description="Homely by Homie Laptop Local Server")
     parser.add_argument("--data-dir", default="", help="Folder to store SQLite DB and JSON/CSV snapshots")
     parser.add_argument("--port", type=int, default=PORT, help="HTTP port (default 8787)")
+    parser.add_argument("--change-password", action="store_true", help="Show and change the server password, then exit")
     args = parser.parse_args()
 
     PORT = args.port
@@ -1237,6 +1347,10 @@ def main():
     JSON_SNAPSHOT_PATH = os.path.join(DATA_DIR, "homely_data.json")
     CSV_SNAPSHOT_PATH = os.path.join(DATA_DIR, "homely_shops.csv")
 
+    if args.change_password:
+        sys.exit(change_password_interactive())
+
+    password = ensure_password()
     init_db()
     if dmc_extension is not None:
         dmc_extension.start_auto_backup_scheduler(DB_PATH, DATA_DIR)
@@ -1251,6 +1365,11 @@ def main():
     print(f"  Data Mgmt Ctr  : http://localhost:{PORT}/dmc")
     for ip in ips:
         print(f"  Use in Phone App: http://{ip}:{PORT}")
+    print("-" * 64)
+    print(f"  PASSWORD       : {password}")
+    print("  Phone app      : enter it in the Access Token box")
+    print("  Web dashboard  : any user name, and this password")
+    print("  To change it   : double-click change_password.bat")
     print("=" * 64)
     try:
         server.serve_forever()

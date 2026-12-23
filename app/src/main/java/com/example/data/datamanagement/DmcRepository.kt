@@ -3,8 +3,10 @@ package com.example.data.datamanagement
 import android.content.Context
 import com.example.data.local.HomelyDao
 import com.example.data.local.ServerConfigStore
+import com.example.data.model.DeliveryRoute
 import com.example.data.model.OrderRecord
 import com.example.data.model.OrderStatus
+import com.example.data.model.StockItem
 import com.example.data.repository.HomelyDataSource
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -28,6 +30,10 @@ class DmcRepository(
   private val isLocalTestMode: Boolean,
   private val isOnlineProvider: () -> Boolean,
   private val orderRestoreHandler: suspend (OrderRecord) -> Result<String>,
+  private val routeRestoreHandler: (suspend (DeliveryRoute) -> Result<Unit>)? = null,
+  private val stockRestoreHandler: (suspend (StockItem) -> Result<Unit>)? = null,
+  private val allHubsSnapshotProvider: (suspend () -> DmcDatasetSnapshot)? = null,
+  private val pendingCloudCounter: (suspend (List<Pair<DmcEntityType, String>>) -> Int)? = null,
 ) {
 
   private val syncRecoveryEngine = DmcSyncAndRecoveryEngine(backupEngine)
@@ -41,6 +47,11 @@ class DmcRepository(
   fun observeScheduleConfig(): Flow<DmcScheduleConfig> = securityManager.scheduleConfigFlow
 
   suspend fun captureLiveSnapshot(): DmcDatasetSnapshot {
+    val hubs = serverConfigStore.getCurrentHubs()
+    val customSnapshot = allHubsSnapshotProvider?.invoke()
+    if (customSnapshot != null) {
+      return if (customSnapshot.hubs.isEmpty()) customSnapshot.copy(hubs = hubs) else customSnapshot
+    }
     val routes = withTimeoutOrNull(1500L) { dataSource.observeRoutes().first() }.orEmpty()
     val shops = withTimeoutOrNull(1500L) { dataSource.observeShops(currentUserId).first() }.orEmpty()
     val orders = withTimeoutOrNull(1500L) { dataSource.observeOrders(currentUserId).first() }.orEmpty()
@@ -95,6 +106,7 @@ class DmcRepository(
       supplierBills = supplierBills,
       suppliers = suppliers,
       updatedAtMillisByKey = tsMap,
+      hubs = hubs,
     )
   }
 
@@ -598,6 +610,10 @@ class DmcRepository(
     }
     val pVal = parsed.getOrThrow()
     dmcDao.updateBackupVerification(backupEntity.id, System.currentTimeMillis(), pVal.integrity.status)
+    if (!pVal.integrity.isValid) {
+      recordAudit(adminIdentity, "RECOVERY_PREVIEW", backupEntity.id, "Blocked tampered backup: ${pVal.integrity.message}", DmcAuditStatus.FAILED)
+      return Result.failure(IllegalStateException(pVal.integrity.message))
+    }
     val current = captureLiveSnapshot()
     val preview = syncRecoveryEngine.buildRecoveryPreview(
       backupId = backupEntity.id,
@@ -624,7 +640,15 @@ class DmcRepository(
       return DmcRecoveryResult(false, 0, 0, 0, "", "", "Administrator confirmation required.")
     }
     val current = captureLiveSnapshot()
-    val restorer = DmcSyncAndRecoveryEngine.RecordRestorer.fromDataSource(dataSource, orderRestoreHandler)
+    val restorer = DmcSyncAndRecoveryEngine.RecordRestorer.fromDataSource(
+      dataSource = dataSource,
+      orderRestoreHandler = orderRestoreHandler,
+      routeRestoreHandler = routeRestoreHandler ?: { dataSource.saveRoute(it) },
+      stockRestoreHandler = stockRestoreHandler ?: { stock ->
+        dataSource.updateStockQuantity(stock.id.ifBlank { stock.productCode }, stock.quantity)
+      },
+      hubRestoreHandler = { hubs -> serverConfigStore.addMissingHubs(hubs) },
+    )
     val result = syncRecoveryEngine.applyRestore(
       backupSnapshot = backupSnapshot,
       currentServerSnapshot = current,
@@ -645,6 +669,7 @@ class DmcRepository(
         pre
       },
       readPostRestoreSnapshot = { captureLiveSnapshot() },
+      countPendingCloudForTargets = pendingCloudCounter ?: { 0 },
     )
     recordAudit(
       adminIdentity = adminIdentity,

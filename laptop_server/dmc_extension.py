@@ -1254,6 +1254,8 @@ loadDmc();
 def handle_dmc_get(handler, parsed, db_path: str, data_dir: str) -> bool:
     path = parsed.path
     if path == "/dmc":
+        if not handler._check_auth():
+            return True
         html = DMC_WEB_HTML.encode("utf-8")
         handler.send_response(200)
         handler.send_header("Content-Type", "text/html; charset=utf-8")

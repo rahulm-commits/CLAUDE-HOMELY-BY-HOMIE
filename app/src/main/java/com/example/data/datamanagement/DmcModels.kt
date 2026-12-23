@@ -1,6 +1,7 @@
 package com.example.data.datamanagement
 
 import com.example.data.model.DeliveryRoute
+import com.example.data.model.HubProfile
 import com.example.data.model.OrderRecord
 import com.example.data.model.PaymentTransaction
 import com.example.data.model.Product
@@ -69,6 +70,7 @@ data class DmcDatasetSnapshot(
   val supplierBills: List<SupplierBill> = emptyList(),
   val suppliers: List<Supplier> = emptyList(),
   val updatedAtMillisByKey: Map<String, Long> = emptyMap(),
+  val hubs: List<HubProfile> = emptyList(),
 ) {
   fun totalRecords(): Int =
     routes.size + shops.size + orders.size + stocks.size +
@@ -210,6 +212,9 @@ data class DmcRecoveryResult(
   val cloudSyncWarning: String,
   val preRestoreBackupFileName: String,
   val message: String,
+  val failedCount: Int = 0,
+  val pendingCloudCount: Int = 0,
+  val failedDetails: List<String> = emptyList(),
 )
 
 data class DmcScheduleConfig(
@@ -221,7 +226,7 @@ data class DmcScheduleConfig(
   val authorizedAdminEmails: List<String> = DEFAULT_ADMIN_EMAILS,
 ) {
   companion object {
-    val DEFAULT_ADMIN_EMAILS = listOf("rahul.mathumal123@gmail.com")
+    val DEFAULT_ADMIN_EMAILS = listOf("rahul.mathumal211@gmail.com")
   }
 }
 

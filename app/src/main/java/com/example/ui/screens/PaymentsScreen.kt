@@ -115,6 +115,7 @@ fun PaymentsScreen(
   onOpenSyncServers: () -> Unit = {},
   activeHubName: String = HubCatalog.DEFAULT_HUB_NAME,
   onOpenHubSwitcher: () -> Unit = {},
+  cloudError: String? = null,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -292,15 +293,25 @@ fun PaymentsScreen(
         syncTestTag = "payments_sync_pill",
         syncContentDescription = "Sync status",
         pendingSyncCount = pendingQueueCount,
-        syncIcon = if (isOnline && pendingQueueCount == 0) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+        syncIcon = if (isOnline && pendingQueueCount == 0 && cloudError.isNullOrBlank()) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
         syncPillLabel = when {
+          isOnline && !cloudError.isNullOrBlank() -> "Cloud Error"
           pendingQueueCount > 0 -> "$pendingQueueCount Queued"
           laptopServerEnabled -> "Hub + Cloud"
           isOnline -> "Live Sync"
           else -> "Offline"
         },
-        syncHealthy = isOnline && pendingQueueCount == 0,
+        syncHealthy = isOnline && pendingQueueCount == 0 && cloudError.isNullOrBlank(),
       ) {
+        if (isOnline && !cloudError.isNullOrBlank()) {
+          Text(
+            text = "Cloud error: $cloudError",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.semanticColors.danger,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+          )
+        }
         Surface(
           color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
           shape = RoundedCornerShape(14.dp),

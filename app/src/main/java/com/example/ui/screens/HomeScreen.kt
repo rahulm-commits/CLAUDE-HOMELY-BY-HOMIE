@@ -107,7 +107,6 @@ import com.example.data.model.UnifiedStockAlert
 import com.example.data.model.UnifiedStockSource
 import com.example.ui.components.HomelyHeaderIconButton
 import com.example.ui.components.HomelyHeaderSyncPill
-import com.example.ui.components.InlineQuickDeltaPill
 import com.example.ui.components.QuickStockAdjustDialog
 import com.example.ui.components.StandardCompactSearchBar
 import com.example.ui.components.StandardFilterChip
@@ -121,14 +120,14 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class ReportPeriod(val label: String, val subtitle: String) {
-  TODAY("Today", "Live today metrics"),
-  YESTERDAY("Yesterday", "Previous day closing"),
-  WEEK("This Week", "Last 7 days summary"),
-  MONTH("This Month", "Monthly rolling totals"),
+internal enum class ReportPeriod(val label: String, val subtitle: String) {
+  TODAY("Today", "Today's orders"),
+  YESTERDAY("Yesterday", "Previous day orders"),
+  WEEK("This Week", "Monday to today"),
+  MONTH("This Month", "1st to today"),
 }
 
-private data class PeriodDashboardMetrics(
+internal data class PeriodDashboardMetrics(
   val totalSales: Double,
   val totalOrders: Int,
   val pendingOrders: Int,
@@ -166,6 +165,7 @@ fun HomeScreen(
   onAddProductClick: () -> Unit = {},
   activeHub: HubProfile = HubCatalog.DEFAULT_HUB,
   onOpenHubSwitcher: () -> Unit = {},
+  cloudError: String? = null,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -249,41 +249,18 @@ fun HomeScreen(
     }.let { homeIsoDateFormatLocal.get()!!.format(it.time) }
   }
 
-  val isDefaultHub = remember(activeHub.id) {
-    HubCatalog.belongsToHub(activeHub.id, HubCatalog.DEFAULT_HUB_ID)
-  }
-  val opsMeta = meta ?: if (isDefaultHub) {
-    OperationsMeta()
-  } else {
-    OperationsMeta(
-      hubId = activeHub.id,
-      shopRegTarget = 10,
-      vehiclesToDispatch = 0,
-      vehiclesOnRoad = 0,
-      returnsCollected = 0,
-      toCollectAmount = 0.0,
-      toCollectShops = 0,
-      toSuppliersAmount = 0.0,
-      toSuppliersCount = 0,
-      seeded = false,
-    )
-  }
+  val opsMeta = meta ?: OperationsMeta(
+    hubId = activeHub.id,
+    seeded = false,
+  )
   val liveToCollectStats = remember(shops, orders, payments) {
-    if (shops.isEmpty() && payments.isEmpty()) {
-      null
-    } else {
-      val ledgers = PaymentLedgerHelper.computeShopLedgers(shops, orders, payments)
-      val outstandingShops = ledgers.filter { it.outstandingBalance > 0.5 }
-      outstandingShops.sumOf { it.outstandingBalance } to outstandingShops.size
-    }
+    val ledgers = PaymentLedgerHelper.computeShopLedgers(shops, orders, payments)
+    val outstandingShops = ledgers.filter { it.outstandingBalance > 0.5 }
+    outstandingShops.sumOf { it.outstandingBalance } to outstandingShops.size
   }
   val liveToSuppliersStats = remember(supplierBills) {
-    if (supplierBills.isEmpty()) {
-      null
-    } else {
-      val pendingBills = supplierBills.filter { it.outstandingAmount > 0.5 }
-      pendingBills.sumOf { it.outstandingAmount } to pendingBills.size
-    }
+    val pendingBills = supplierBills.filter { it.outstandingAmount > 0.5 }
+    pendingBills.sumOf { it.outstandingAmount } to pendingBills.size
   }
 
   LazyColumn(
@@ -339,10 +316,13 @@ fun HomeScreen(
                 )
                 Text(
                   text = "Operations Overview",
-                  style = MaterialTheme.typography.titleLarge,
+                  style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = 20.sp,
+                    lineHeight = 24.sp,
+                  ),
                   fontWeight = FontWeight.Bold,
                   color = MaterialTheme.colorScheme.onSurface,
-                  maxLines = 1,
+                  maxLines = 2,
                   overflow = TextOverflow.Ellipsis,
                 )
                 Text(
@@ -358,8 +338,10 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
               ) {
+                val showCloudError = isOnline && !cloudError.isNullOrBlank()
                 HomelyHeaderSyncPill(
                   label = when {
+                    showCloudError -> "Cloud Error"
                     pendingSyncCount > 0 -> "$pendingSyncCount Pending Sync"
                     isLocalTestMode && laptopServerEnabled -> "Laptop Sync On"
                     isLocalTestMode -> "Servers & Queue"
@@ -368,10 +350,10 @@ fun HomeScreen(
                     else -> "Offline Queue"
                   },
                   onClick = onOpenSyncServers,
-                  icon = if (isOnline) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                  icon = if (isOnline && !showCloudError) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
                   contentDescription = "Open Phone Queue and Server Settings",
-                  isAlertState = !isOnline || pendingSyncCount > 0,
-                  isHealthyState = isOnline && pendingSyncCount == 0,
+                  isAlertState = !isOnline || pendingSyncCount > 0 || showCloudError,
+                  isHealthyState = isOnline && pendingSyncCount == 0 && !showCloudError,
                   modifier = Modifier.testTag("open_sync_servers_pill"),
                 )
                 HomelyHeaderIconButton(
@@ -401,7 +383,7 @@ fun HomeScreen(
                 modifier = Modifier
                   .fillMaxWidth()
                   .padding(horizontal = 10.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
                 Row(
@@ -454,6 +436,25 @@ fun HomeScreen(
                     modifier = Modifier.size(18.dp),
                   )
                 }
+              }
+            }
+
+            if (isOnline && !cloudError.isNullOrBlank()) {
+              Surface(
+                color = MaterialTheme.semanticColors.dangerContainer,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, MaterialTheme.semanticColors.danger.copy(alpha = 0.4f)),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clickable(onClick = onOpenSyncServers),
+              ) {
+                Text(
+                  text = "Cloud error: $cloudError",
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.SemiBold,
+                  color = MaterialTheme.semanticColors.danger,
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                )
               }
             }
 
@@ -583,16 +584,14 @@ fun HomeScreen(
           pageSpacing = 12.dp,
         ) { pageIndex ->
           val period = periods[pageIndex]
-          val metrics = remember(period, orders, opsMeta, todayStr, yesterdayStr, liveToCollectStats, liveToSuppliersStats, isDefaultHub) {
+          val metrics = remember(period, orders, todayStr, yesterdayStr, liveToCollectStats, liveToSuppliersStats) {
             computePeriodMetrics(
               period = period,
               orders = orders,
-              meta = opsMeta,
               todayStr = todayStr,
               yesterdayStr = yesterdayStr,
               liveToCollect = liveToCollectStats,
               liveToSuppliers = liveToSuppliersStats,
-              isDefaultHub = isDefaultHub,
             )
           }
           DashboardQuadGrid(
@@ -759,6 +758,9 @@ fun HomeScreen(
               Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                  .weight(1f)
+                  .padding(end = 8.dp),
               ) {
                 Icon(
                   imageVector = Icons.AutoMirrored.Rounded.AssignmentReturn,
@@ -1055,26 +1057,12 @@ fun HomeScreen(
               }
             }
 
-            // One-tap inline stock quick adjust bar
+            // Read-only stock quantity (tap Update above to edit and confirm)
             Row(
               modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              horizontalArrangement = Arrangement.Start,
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              InlineQuickDeltaPill(
-                label = "-10",
-                isAdd = false,
-                enabled = alert.quantity > 0,
-                onClick = { applyQuickStockChange(alert, (alert.quantity - 10).coerceAtLeast(0)) },
-                modifier = Modifier.testTag("home_quick_minus10_${alert.code}"),
-              )
-              InlineQuickDeltaPill(
-                label = "-1",
-                isAdd = false,
-                enabled = alert.quantity > 0,
-                onClick = { applyQuickStockChange(alert, (alert.quantity - 1).coerceAtLeast(0)) },
-                modifier = Modifier.testTag("home_quick_minus1_${alert.code}"),
-              )
               Surface(
                 color = if (isLow) {
                   MaterialTheme.semanticColors.danger
@@ -1082,38 +1070,18 @@ fun HomeScreen(
                   MaterialTheme.colorScheme.surfaceVariant
                 },
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                  .weight(1f)
-                  .minimumInteractiveComponentSize()
-                  .clip(RoundedCornerShape(10.dp))
-                  .clickable { editingAlert = alert },
+                modifier = Modifier.testTag("home_stock_qty_${alert.code}"),
               ) {
-                Box(
-                  contentAlignment = Alignment.Center,
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                ) {
-                  Text(
-                    text = "${alert.quantity} ${alert.unitLabel}",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = if (isLow) Color.White else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                }
+                Text(
+                  text = "${alert.quantity} ${alert.unitLabel}",
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.Bold,
+                  color = if (isLow) Color.White else MaterialTheme.colorScheme.onSurface,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
               }
-              InlineQuickDeltaPill(
-                label = "+1",
-                isAdd = true,
-                onClick = { applyQuickStockChange(alert, alert.quantity + 1) },
-                modifier = Modifier.testTag("home_quick_plus1_${alert.code}"),
-              )
-              InlineQuickDeltaPill(
-                label = "+10",
-                isAdd = true,
-                onClick = { applyQuickStockChange(alert, alert.quantity + 10) },
-                modifier = Modifier.testTag("home_quick_plus10_${alert.code}"),
-              )
             }
           }
         }
@@ -1516,10 +1484,9 @@ private fun WorkMetricTile(
         )
         Text(
           text = label,
-          style = MaterialTheme.typography.bodySmall,
+          style = MaterialTheme.typography.bodySmall.copy(lineHeight = 15.sp),
           color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
+          maxLines = 2,
         )
       }
     }
@@ -1528,76 +1495,72 @@ private fun WorkMetricTile(
 
 
 
-private fun computePeriodMetrics(
+private fun parseIsoDateCalendar(isoDate: String): Calendar? {
+  val clean = isoDate.trim().take(10)
+  if (!Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(clean)) return null
+  return try {
+    val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
+    val parsed = sdf.parse(clean) ?: return null
+    Calendar.getInstance().apply {
+      time = parsed
+      set(Calendar.HOUR_OF_DAY, 0)
+      set(Calendar.MINUTE, 0)
+      set(Calendar.SECOND, 0)
+      set(Calendar.MILLISECOND, 0)
+    }
+  } catch (_: Exception) {
+    null
+  }
+}
+
+internal fun computePeriodMetrics(
   period: ReportPeriod,
   orders: List<OrderRecord>,
-  meta: OperationsMeta,
   todayStr: String,
   yesterdayStr: String,
-  liveToCollect: Pair<Double, Int>? = null,
-  liveToSuppliers: Pair<Double, Int>? = null,
-  isDefaultHub: Boolean = true,
+  liveToCollect: Pair<Double, Int> = 0.0 to 0,
+  liveToSuppliers: Pair<Double, Int> = 0.0 to 0,
 ): PeriodDashboardMetrics {
-  val baseCollectAmt = liveToCollect?.first ?: meta.toCollectAmount
-  val baseCollectCount = liveToCollect?.second ?: meta.toCollectShops
-  val baseSupplierAmt = liveToSuppliers?.first ?: meta.toSuppliersAmount
-  val baseSupplierCount = liveToSuppliers?.second ?: meta.toSuppliersCount
-  return when (period) {
-    ReportPeriod.TODAY -> {
-      val todayOrders = orders.filter { it.orderDate == todayStr }
-      PeriodDashboardMetrics(
-        totalSales = todayOrders.filter { !OrderStatus.isUndelivered(it.status) }.sumOf { it.totalAmount },
-        totalOrders = todayOrders.size,
-        pendingOrders = todayOrders.count { OrderStatus.isActiveDispatch(it.status) },
-        deliveredOrders = todayOrders.count { OrderStatus.isDelivered(it.status) },
-        rejectedOrders = todayOrders.count { OrderStatus.isUndelivered(it.status) },
-        toCollectAmount = baseCollectAmt,
-        toCollectShops = baseCollectCount,
-        toSuppliersAmount = baseSupplierAmt,
-        toSuppliersCount = baseSupplierCount,
-      )
+  val cleanToday = todayStr.trim().take(10)
+  val cleanYesterday = yesterdayStr.trim().take(10)
+  val todayCal = parseIsoDateCalendar(cleanToday)
+  val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+
+  val weekStartStr = todayCal?.let { cal ->
+    val start = cal.clone() as Calendar
+    val daysSinceMonday = (start.get(Calendar.DAY_OF_WEEK) - Calendar.MONDAY + 7) % 7
+    start.add(Calendar.DAY_OF_YEAR, -daysSinceMonday)
+    fmt.format(start.time)
+  } ?: cleanToday
+
+  val monthStartStr = todayCal?.let { cal ->
+    val start = cal.clone() as Calendar
+    start.set(Calendar.DAY_OF_MONTH, 1)
+    fmt.format(start.time)
+  } ?: cleanToday
+
+  val filteredOrders = when (period) {
+    ReportPeriod.TODAY -> orders.filter { it.orderDate.trim().take(10) == cleanToday }
+    ReportPeriod.YESTERDAY -> orders.filter { it.orderDate.trim().take(10) == cleanYesterday }
+    ReportPeriod.WEEK -> orders.filter { ord ->
+      val d = ord.orderDate.trim().take(10)
+      Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(d) && d >= weekStartStr && d <= cleanToday
     }
-    ReportPeriod.YESTERDAY -> {
-      val yOrders = orders.filter { it.orderDate == yesterdayStr }
-      val ySalesRaw = yOrders.filter { !OrderStatus.isUndelivered(it.status) }.sumOf { it.totalAmount }
-      val yDeliveredRaw = yOrders.count { OrderStatus.isDelivered(it.status) }
-      PeriodDashboardMetrics(
-        totalSales = if (isDefaultHub) ySalesRaw.coerceAtLeast(12400.0) else ySalesRaw,
-        totalOrders = if (isDefaultHub) yOrders.size.coerceAtLeast(1) else yOrders.size,
-        pendingOrders = yOrders.count { OrderStatus.isActiveDispatch(it.status) },
-        deliveredOrders = if (isDefaultHub) yDeliveredRaw.coerceAtLeast(1) else yDeliveredRaw,
-        rejectedOrders = yOrders.count { OrderStatus.isUndelivered(it.status) },
-        toCollectAmount = if (isDefaultHub) (baseCollectAmt * 0.85) else baseCollectAmt,
-        toCollectShops = if (isDefaultHub) (baseCollectCount - 1).coerceAtLeast(if (baseCollectCount > 0) 1 else 0) else baseCollectCount,
-        toSuppliersAmount = baseSupplierAmt,
-        toSuppliersCount = baseSupplierCount,
-      )
-    }
-    ReportPeriod.WEEK -> {
-      PeriodDashboardMetrics(
-        totalSales = orders.filter { !OrderStatus.isUndelivered(it.status) }.sumOf { it.totalAmount } + if (isDefaultHub) 54200.0 else 0.0,
-        totalOrders = orders.size + if (isDefaultHub) 14 else 0,
-        pendingOrders = orders.count { OrderStatus.isActiveDispatch(it.status) },
-        deliveredOrders = orders.count { OrderStatus.isDelivered(it.status) } + if (isDefaultHub) 13 else 0,
-        rejectedOrders = orders.count { OrderStatus.isUndelivered(it.status) },
-        toCollectAmount = baseCollectAmt,
-        toCollectShops = baseCollectCount,
-        toSuppliersAmount = baseSupplierAmt + if (isDefaultHub) 12000.0 else 0.0,
-        toSuppliersCount = baseSupplierCount,
-      )
-    }
-    ReportPeriod.MONTH -> {
-      PeriodDashboardMetrics(
-        totalSales = orders.filter { !OrderStatus.isUndelivered(it.status) }.sumOf { it.totalAmount } + if (isDefaultHub) 248600.0 else 0.0,
-        totalOrders = orders.size + if (isDefaultHub) 62 else 0,
-        pendingOrders = orders.count { OrderStatus.isActiveDispatch(it.status) },
-        deliveredOrders = orders.count { OrderStatus.isDelivered(it.status) } + if (isDefaultHub) 58 else 0,
-        rejectedOrders = orders.count { OrderStatus.isUndelivered(it.status) } + if (isDefaultHub) 3 else 0,
-        toCollectAmount = baseCollectAmt + if (isDefaultHub) 19500.0 else 0.0,
-        toCollectShops = baseCollectCount + if (isDefaultHub) 4 else 0,
-        toSuppliersAmount = baseSupplierAmt + if (isDefaultHub) 42000.0 else 0.0,
-        toSuppliersCount = baseSupplierCount + if (isDefaultHub) 2 else 0,
-      )
+    ReportPeriod.MONTH -> orders.filter { ord ->
+      val d = ord.orderDate.trim().take(10)
+      Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(d) && d >= monthStartStr && d <= cleanToday
     }
   }
+
+  return PeriodDashboardMetrics(
+    totalSales = filteredOrders.filter { !OrderStatus.isUndelivered(it.status) }.sumOf { it.totalAmount },
+    totalOrders = filteredOrders.size,
+    pendingOrders = filteredOrders.count { OrderStatus.isActiveDispatch(it.status) },
+    deliveredOrders = filteredOrders.count { OrderStatus.isDelivered(it.status) },
+    rejectedOrders = filteredOrders.count { OrderStatus.isUndelivered(it.status) },
+    toCollectAmount = liveToCollect.first,
+    toCollectShops = liveToCollect.second,
+    toSuppliersAmount = liveToSuppliers.first,
+    toSuppliersCount = liveToSuppliers.second,
+  )
 }

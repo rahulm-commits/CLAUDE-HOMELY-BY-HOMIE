@@ -1,6 +1,8 @@
 package com.example.data.datamanagement
 
 import com.example.data.model.DeliveryRoute
+import com.example.data.model.HubCatalog
+import com.example.data.model.HubProfile
 import com.example.data.model.OrderRecord
 import com.example.data.model.OrderStatus
 import com.example.data.model.PaymentTransaction
@@ -25,7 +27,11 @@ class DmcSyncAndRecoveryEngine(
     suspend fun saveShop(shop: Shop): Result<String>
     suspend fun restoreOrder(order: OrderRecord): Result<String>
     suspend fun saveRoute(route: DeliveryRoute): Result<Unit>
+    suspend fun restoreRoute(route: DeliveryRoute): Result<Unit> = saveRoute(route)
     suspend fun updateStockQuantity(stockId: String, newQuantity: Int): Result<Unit>
+    suspend fun restoreStock(stock: StockItem): Result<Unit> =
+      updateStockQuantity(stock.id.ifBlank { stock.productCode }, stock.quantity)
+    suspend fun restoreMissingHubs(hubs: List<HubProfile>): Int = 0
     suspend fun saveProduct(product: Product): Result<String>
     suspend fun recordPayment(payment: PaymentTransaction): Result<String>
     suspend fun saveSupplierBill(bill: SupplierBill): Result<String>
@@ -35,12 +41,20 @@ class DmcSyncAndRecoveryEngine(
       fun fromDataSource(
         dataSource: HomelyDataSource,
         orderRestoreHandler: suspend (OrderRecord) -> Result<String>,
+        routeRestoreHandler: suspend (DeliveryRoute) -> Result<Unit> = { dataSource.saveRoute(it) },
+        stockRestoreHandler: suspend (StockItem) -> Result<Unit> = { stock ->
+          dataSource.updateStockQuantity(stock.id.ifBlank { stock.productCode }, stock.quantity)
+        },
+        hubRestoreHandler: suspend (List<HubProfile>) -> Int = { 0 },
       ): RecordRestorer = object : RecordRestorer {
         override suspend fun saveShop(shop: Shop) = dataSource.saveShop(shop)
         override suspend fun restoreOrder(order: OrderRecord) = orderRestoreHandler(order)
         override suspend fun saveRoute(route: DeliveryRoute) = dataSource.saveRoute(route)
+        override suspend fun restoreRoute(route: DeliveryRoute) = routeRestoreHandler(route)
         override suspend fun updateStockQuantity(stockId: String, newQuantity: Int) =
           dataSource.updateStockQuantity(stockId, newQuantity)
+        override suspend fun restoreStock(stock: StockItem) = stockRestoreHandler(stock)
+        override suspend fun restoreMissingHubs(hubs: List<HubProfile>) = hubRestoreHandler(hubs)
         override suspend fun saveProduct(product: Product) = dataSource.saveProduct(product)
         override suspend fun recordPayment(payment: PaymentTransaction) = dataSource.recordPayment(payment)
         override suspend fun saveSupplierBill(bill: SupplierBill) = dataSource.saveSupplierBill(bill)
@@ -284,6 +298,7 @@ class DmcSyncAndRecoveryEngine(
     restorer: RecordRestorer,
     createPreRestoreCheckpoint: suspend () -> DmcBackupEntity,
     readPostRestoreSnapshot: suspend () -> DmcDatasetSnapshot,
+    countPendingCloudForTargets: suspend (List<Pair<DmcEntityType, String>>) -> Int = { 0 },
   ): DmcRecoveryResult {
     if (!confirmedByAdmin) {
       return DmcRecoveryResult(
@@ -299,6 +314,9 @@ class DmcSyncAndRecoveryEngine(
 
     // Mandatory Step 1: Create fresh pre-restore recovery checkpoint before touching live DB
     val preRestoreManifest = createPreRestoreCheckpoint()
+
+    // Step 2: Add any missing hubs before restoring records (never overwrites existing or changes active hub)
+    val hubsAdded = restorer.restoreMissingHubs(backupSnapshot.hubs)
 
     val activeEntities = selectedEntities.ifEmpty { DmcEntityType.entries.toSet() }
     val comparison = compareSnapshots(
@@ -345,7 +363,7 @@ class DmcSyncAndRecoveryEngine(
 
     backupSnapshot.routes.forEach { route ->
       if (shouldProcess(DmcEntityType.ROUTES, route.id)) {
-        val r = restorer.saveRoute(route)
+        val r = restorer.restoreRoute(route)
         if (r.isSuccess) {
           applied++
           restoredTargets += DmcEntityType.ROUTES to route.id
@@ -384,7 +402,7 @@ class DmcSyncAndRecoveryEngine(
     backupSnapshot.stocks.forEach { stock ->
       val keyId = stock.id.ifBlank { stock.productCode }
       if (keyId.isNotBlank() && shouldProcess(DmcEntityType.STOCKS, keyId)) {
-        val r = restorer.updateStockQuantity(keyId, stock.quantity)
+        val r = restorer.restoreStock(stock.copy(id = keyId))
         if (r.isSuccess) {
           applied++
           restoredTargets += DmcEntityType.STOCKS to keyId
@@ -452,22 +470,31 @@ class DmcSyncAndRecoveryEngine(
       val postIndexed = indexEntities(type, postSnapshot)
       targetId in postIndexed
     }
+    val pendingCloudCount = countPendingCloudForTargets(restoredTargets)
+    val failedCount = cloudWarnings.size
+    val allSucceeded = failedCount == 0
 
-    val warningSummary = cloudWarnings.take(3).joinToString(" | ")
+    val warningSummary = cloudWarnings.take(5).joinToString(" | ")
     val message = buildString {
-      append("Restored $applied record(s), verified $verified/$applied in live DB")
+      append("Restored $applied record(s), verified $verified/$applied")
+      if (failedCount > 0) append(" • Failed $failedCount")
       if (skippedNewerOrConflict > 0) append(" • Protected $skippedNewerOrConflict newer server/conflict record(s)")
+      if (pendingCloudCount > 0) append(" • $pendingCloudCount waiting for cloud upload")
+      if (hubsAdded > 0) append(" • Added $hubsAdded missing hub(s)")
       append(" • Pre-restore checkpoint: ${preRestoreManifest.fileName}")
     }
 
     return DmcRecoveryResult(
-      success = true,
+      success = allSucceeded,
       appliedCount = applied,
       verifiedCount = verified,
       skippedNewerServerCount = skippedNewerOrConflict,
       cloudSyncWarning = warningSummary,
       preRestoreBackupFileName = preRestoreManifest.fileName,
       message = message,
+      failedCount = failedCount,
+      pendingCloudCount = pendingCloudCount,
+      failedDetails = cloudWarnings.toList(),
     )
   }
 
@@ -487,14 +514,16 @@ class DmcSyncAndRecoveryEngine(
     when (type) {
       DmcEntityType.ROUTES -> snapshot.routes.forEach { r ->
         val ts = snapshot.updatedAtMillisFor(type, r.id)
-        val digest = hashFields(r.id, r.name, r.vehicle, r.maxCrates, r.driverName, r.driverPhone, r.dispatchWindow, r.stagingBay, r.isActive, r.stopOrderIds.joinToString(","))
+        val hubId = HubCatalog.normalizeHubId(r.hubId)
+        val digest = hashFields(r.id, hubId, r.name, r.vehicle, r.maxCrates, r.driverName, r.driverPhone, r.dispatchWindow, r.stagingBay, r.isActive, r.stopOrderIds.joinToString(","))
         map[r.id] = IndexedEntry(r.id, r.name, "${r.driverName} | ${r.vehicle} (${r.stopOrderIds.size} stops)", ts, digest)
       }
       DmcEntityType.SHOPS -> snapshot.shops.forEach { s ->
         val key = s.id.ifBlank { s.shopCode }
         if (key.isNotBlank()) {
           val ts = snapshot.updatedAtMillisFor(type, key, s.updatedAt?.toDate()?.time ?: 0L)
-          val digest = hashFields(s.shopCode, s.name, s.ownerName, s.phone, s.address, s.pinCode, s.routeId, s.status, s.inquiryStatus, s.confirmedPriceNotes, s.note)
+          val hubId = HubCatalog.normalizeHubId(s.hubId)
+          val digest = hashFields(hubId, s.shopCode, s.name, s.ownerName, s.phone, s.address, s.pinCode, s.routeId, s.status, s.inquiryStatus, s.confirmedPriceNotes, s.note)
           map[key] = IndexedEntry(key, s.name.ifBlank { s.shopCode }, "${s.shopCode} • ${s.routeId} • ${s.status}", ts, digest)
         }
       }
@@ -502,7 +531,8 @@ class DmcSyncAndRecoveryEngine(
         val key = o.id.ifBlank { o.orderCode }
         if (key.isNotBlank()) {
           val ts = snapshot.updatedAtMillisFor(type, key, o.updatedAt?.toDate()?.time ?: o.createdAt?.toDate()?.time ?: 0L)
-          val digest = hashFields(o.orderCode, o.shopCode, o.shopName, o.routeId, o.status, "%.2f".format(Locale.US, o.totalAmount), o.itemCount, o.itemsSummary, o.orderDate, o.note)
+          val hubId = HubCatalog.normalizeHubId(o.hubId)
+          val digest = hashFields(hubId, o.orderCode, o.shopCode, o.shopName, o.routeId, o.status, "%.2f".format(Locale.US, o.totalAmount), o.itemCount, o.itemsSummary, o.orderDate, o.note)
           map[key] = IndexedEntry(key, "${o.orderCode} (${o.shopName})", "${o.status.uppercase()} • ₹${o.totalAmount.toInt()} • ${o.orderDate}", ts, digest)
         }
       }
@@ -510,7 +540,8 @@ class DmcSyncAndRecoveryEngine(
         val key = st.id.ifBlank { st.productCode }
         if (key.isNotBlank()) {
           val ts = snapshot.updatedAtMillisFor(type, key, st.updatedAt?.toDate()?.time ?: 0L)
-          val digest = hashFields(st.productCode, st.productName, st.packSize, st.category, st.quantity, st.minThreshold, "%.2f".format(Locale.US, st.unitPrice))
+          val hubId = HubCatalog.normalizeHubId(st.hubId)
+          val digest = hashFields(hubId, st.productCode, st.productName, st.packSize, st.category, st.quantity, st.minThreshold, "%.2f".format(Locale.US, st.unitPrice))
           map[key] = IndexedEntry(key, st.productName, "${st.productCode} • Qty=${st.quantity}", ts, digest)
         }
       }
@@ -518,7 +549,8 @@ class DmcSyncAndRecoveryEngine(
         val key = p.id.ifBlank { p.productCode }
         if (key.isNotBlank()) {
           val ts = snapshot.updatedAtMillisFor(type, key, p.updatedAt?.toDate()?.time ?: 0L)
-          val digest = hashFields(p.productCode, p.sku, p.name, p.category, "%.2f".format(Locale.US, p.wholesalePrice), "%.2f".format(Locale.US, p.mrp), p.stockQuantity, p.status, p.variantsJson)
+          val hubId = HubCatalog.normalizeHubId(p.hubId)
+          val digest = hashFields(hubId, p.productCode, p.sku, p.name, p.category, "%.2f".format(Locale.US, p.wholesalePrice), "%.2f".format(Locale.US, p.mrp), p.stockQuantity, p.status, p.variantsJson)
           map[key] = IndexedEntry(key, p.name, "${p.productCode} • ₹${p.wholesalePrice.toInt()} • Stock=${p.stockQuantity}", ts, digest)
         }
       }
@@ -526,7 +558,8 @@ class DmcSyncAndRecoveryEngine(
         val key = pay.id.ifBlank { pay.receiptCode }
         if (key.isNotBlank()) {
           val ts = snapshot.updatedAtMillisFor(type, key, pay.updatedAt?.toDate()?.time ?: 0L)
-          val digest = hashFields(pay.receiptCode, pay.direction, pay.partyName, pay.invoiceRef, "%.2f".format(Locale.US, pay.amount), pay.paymentMethod, pay.paymentDate, pay.note)
+          val hubId = HubCatalog.normalizeHubId(pay.hubId)
+          val digest = hashFields(hubId, pay.receiptCode, pay.direction, pay.partyName, pay.invoiceRef, "%.2f".format(Locale.US, pay.amount), pay.paymentMethod, pay.paymentDate, pay.note)
           map[key] = IndexedEntry(key, "${pay.receiptCode} • ${pay.partyName}", "${pay.direction} • ₹${pay.amount.toInt()} • ${pay.paymentDate}", ts, digest)
         }
       }
@@ -534,7 +567,8 @@ class DmcSyncAndRecoveryEngine(
         val key = b.id.ifBlank { b.billNumber }
         if (key.isNotBlank()) {
           val ts = snapshot.updatedAtMillisFor(type, key, b.updatedAt?.toDate()?.time ?: 0L)
-          val digest = hashFields(b.supplierCode, b.supplierName, b.billNumber, "%.2f".format(Locale.US, b.totalBilled), "%.2f".format(Locale.US, b.paidAmount), b.dueDate, b.status, b.notes)
+          val hubId = HubCatalog.normalizeHubId(b.hubId)
+          val digest = hashFields(hubId, b.supplierCode, b.supplierName, b.billNumber, "%.2f".format(Locale.US, b.totalBilled), "%.2f".format(Locale.US, b.paidAmount), b.dueDate, b.status, b.notes)
           map[key] = IndexedEntry(key, "${b.billNumber} • ${b.supplierName}", "${b.status} • Paid ₹${b.paidAmount.toInt()}/${b.totalBilled.toInt()}", ts, digest)
         }
       }
@@ -542,7 +576,8 @@ class DmcSyncAndRecoveryEngine(
         val key = s.id.ifBlank { s.supplierCode }
         if (key.isNotBlank()) {
           val ts = snapshot.updatedAtMillisFor(type, key, s.updatedAt?.toDate()?.time ?: 0L)
-          val digest = hashFields(s.supplierCode, s.name, s.category, s.contactPerson, s.phone, s.address, s.gstin, s.status, s.creditTerms)
+          val hubId = HubCatalog.normalizeHubId(s.hubId)
+          val digest = hashFields(hubId, s.supplierCode, s.name, s.category, s.contactPerson, s.phone, s.address, s.gstin, s.status, s.creditTerms)
           map[key] = IndexedEntry(key, s.name, "${s.supplierCode} • ${s.status} • ${s.phone}", ts, digest)
         }
       }

@@ -114,7 +114,8 @@ internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
 
 @Composable
 fun HomelyApp(auth: FirebaseAuth = Firebase.auth) {
-  val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+  val authStateFlow = remember(auth) { auth.authStateFlow() }
+  val currentUser by authStateFlow.collectAsStateWithLifecycle(initialValue = auth.currentUser)
   var isTestModeBypass by rememberSaveable { mutableStateOf(false) }
   val user = currentUser
 
@@ -221,6 +222,7 @@ private fun AuthenticatedAppShell(
   val laptopHealth by viewModel.laptopHealth.collectAsStateWithLifecycle()
   val packedOrderOverrides by viewModel.packedOrderOverrides.collectAsStateWithLifecycle()
   val stockPendingReasons by viewModel.stockPendingReasons.collectAsStateWithLifecycle()
+  val cloudError by viewModel.cloudError.collectAsStateWithLifecycle()
 
   val requireGlobal = serverSettings.globalSyncEnabled
   val requireLaptop = serverSettings.laptopServerEnabled && serverSettings.laptopServerUrl.isNotBlank()
@@ -327,9 +329,7 @@ private fun AuthenticatedAppShell(
         onAuthCancelled = {
           isSigningIn = false
           scope.launch {
-            snackbarHostState.showSnackbar(
-              "Google Sign-In was cancelled or no Google account is active on this device. Check Settings > Accounts or use Laptop Server sync."
-            )
+            snackbarHostState.showSnackbar("Sign-in cancelled. Tap Sign in with Google to try again.")
           }
         },
       )
@@ -443,6 +443,7 @@ private fun AuthenticatedAppShell(
                   },
                   activeHub = activeHub,
                   onOpenHubSwitcher = { showHubSwitcher = true },
+                  cloudError = cloudError,
                 )
 
                 AppDestination.SHOPS -> ShopListScreen(
@@ -644,6 +645,7 @@ private fun AuthenticatedAppShell(
                   },
                   activeHubName = activeHub.name,
                   onOpenHubSwitcher = { showHubSwitcher = true },
+                  cloudError = cloudError,
                 )
 
                 AppDestination.PAYMENTS -> PaymentsScreen(
@@ -667,6 +669,7 @@ private fun AuthenticatedAppShell(
                   },
                   activeHubName = activeHub.name,
                   onOpenHubSwitcher = { showHubSwitcher = true },
+                  cloudError = cloudError,
                 )
 
                 AppDestination.SUPPLIERS -> SuppliersScreen(
@@ -895,6 +898,7 @@ private fun AuthenticatedAppShell(
         isOnline = isNetworkAvailable(context),
         isSyncing = isSyncing,
         laptopHealth = laptopHealth,
+        cloudError = cloudError,
         onSignInWithGoogle = triggerGoogleSignIn,
         onSaveSettings = { g, l, url, token, autoDel ->
           viewModel.saveServerSettings(g, l, url, token, autoDel)
@@ -978,6 +982,10 @@ private fun AuthenticatedAppShell(
               isLocalTestMode = isLocalTestMode,
               isOnlineProvider = { isNetworkAvailable(app) },
               orderRestoreHandler = { order -> coordinator.restoreOrderFromBackup(order) },
+              routeRestoreHandler = { route -> coordinator.restoreRouteFromBackup(route) },
+              stockRestoreHandler = { stock -> coordinator.restoreStock(stock) },
+              allHubsSnapshotProvider = { coordinator.captureAllHubsSnapshot() },
+              pendingCloudCounter = { targets -> coordinator.countPendingCloudForTargets(targets) },
             )
             DmcViewModel(
               dmcRepository = dmcRepo,

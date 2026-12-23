@@ -99,7 +99,7 @@ class DataManagementCentreTest {
 
   @Test
   fun securityGate_pinHashing_emailAuth_andWrongPinRejected() = runBlocking {
-    val authAllowed = securityManager.isEmailAuthorized("rahul.mathumal123@gmail.com", isLocalTestMode = false)
+    val authAllowed = securityManager.isEmailAuthorized("rahul.mathumal211@gmail.com", isLocalTestMode = false)
     val authDenied = securityManager.isEmailAuthorized("ordinary.driver@gmail.com", isLocalTestMode = false)
     val testModeAllowed = securityManager.isEmailAuthorized("", isLocalTestMode = true)
     assertTrue(authAllowed)
@@ -137,7 +137,7 @@ class DataManagementCentreTest {
     val vm = DmcViewModel(
       dmcRepository = dmcRepository,
       serverConfigStore = configStore,
-      currentUserEmail = "rahul.mathumal123@gmail.com",
+      currentUserEmail = "rahul.mathumal211@gmail.com",
       currentDisplayName = "Rahul Admin",
       isLocalTestMode = true,
     )
@@ -161,7 +161,7 @@ class DataManagementCentreTest {
       backupType = DmcBackupType.FULL,
       selectedEntities = DmcEntityType.entries.toSet(),
       format = "JSON",
-      adminIdentity = "rahul.mathumal123@gmail.com",
+      adminIdentity = "rahul.mathumal211@gmail.com",
       notes = "Phase 4 full backup test",
       alsoSaveOnLaptopIfReachable = false,
     )
@@ -171,7 +171,7 @@ class DataManagementCentreTest {
     assertTrue(backupFile.exists())
     assertTrue(manifest.localFilePath.contains("${DmcFolderCategory.ROOT}/${DmcFolderCategory.FULL_BACKUPS}"))
 
-    val verifyOk = dmcRepository.verifyBackup(manifest, "rahul.mathumal123@gmail.com")
+    val verifyOk = dmcRepository.verifyBackup(manifest, "rahul.mathumal211@gmail.com")
     assertTrue(verifyOk.isValid)
     assertEquals(DmcVerificationStatus.VERIFIED, verifyOk.status)
 
@@ -188,7 +188,7 @@ class DataManagementCentreTest {
     val originalText = backupFile.readText(Charsets.UTF_8)
     val tampered = originalText.replace("Malabar", "Tampered")
     backupFile.writeText(tampered, Charsets.UTF_8)
-    val verifyTampered = dmcRepository.verifyBackup(manifest, "rahul.mathumal123@gmail.com")
+    val verifyTampered = dmcRepository.verifyBackup(manifest, "rahul.mathumal211@gmail.com")
     assertFalse(verifyTampered.isValid)
     assertEquals(DmcVerificationStatus.FAILED, verifyTampered.status)
 
@@ -197,7 +197,7 @@ class DataManagementCentreTest {
       backupType = DmcBackupType.SELECTIVE,
       selectedEntities = setOf(DmcEntityType.SHOPS, DmcEntityType.ORDERS),
       format = "CSV",
-      adminIdentity = "rahul.mathumal123@gmail.com",
+      adminIdentity = "rahul.mathumal211@gmail.com",
       alsoSaveOnLaptopIfReachable = false,
     )
     assertTrue(csvRes.isSuccess)
@@ -260,13 +260,13 @@ class DataManagementCentreTest {
       backupType = DmcBackupType.SELECTIVE,
       selectedEntities = setOf(DmcEntityType.SHOPS),
       format = "JSON",
-      adminIdentity = "rahul.mathumal123@gmail.com",
+      adminIdentity = "rahul.mathumal211@gmail.com",
     ).rawContent
 
     val compareRes = dmcRepository.compareWithExternalJson(
       rawJson = rawBackupJson,
       sourceLabel = "Test Local Backup",
-      adminIdentity = "rahul.mathumal123@gmail.com",
+      adminIdentity = "rahul.mathumal211@gmail.com",
     )
     assertTrue(compareRes.isSuccess)
     val (parsed, comp) = compareRes.getOrThrow()
@@ -283,7 +283,7 @@ class DataManagementCentreTest {
       backupSnapshot = parsed.snapshot,
       selectedEntities = setOf(DmcEntityType.SHOPS),
       confirmedByAdmin = false,
-      adminIdentity = "rahul.mathumal123@gmail.com",
+      adminIdentity = "rahul.mathumal211@gmail.com",
     )
     assertFalse(blocked.success)
 
@@ -296,7 +296,7 @@ class DataManagementCentreTest {
       selectedEntities = setOf(DmcEntityType.SHOPS),
       allowOverwriteConflictsOrNewerServer = false,
       confirmedByAdmin = true,
-      adminIdentity = "rahul.mathumal123@gmail.com",
+      adminIdentity = "rahul.mathumal211@gmail.com",
     )
     assertTrue(applied.success)
     assertTrue(applied.preRestoreBackupFileName.contains("pre_restore"))

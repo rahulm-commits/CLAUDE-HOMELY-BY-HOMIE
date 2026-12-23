@@ -657,6 +657,28 @@ class LocalTestRepository : HomelyDataSource {
     return Result.success(Unit)
   }
 
+  fun upsertStockExact(stock: StockItem) {
+    val targetId = stock.id.ifBlank { stock.productCode }
+    if (targetId.isBlank()) return
+    val saved = stock.copy(
+      id = targetId,
+      userId = LOCAL_UID,
+      hubId = HubCatalog.normalizeHubId(stock.hubId),
+      quantity = stock.quantity.coerceAtLeast(0),
+      createdAt = stock.createdAt ?: Timestamp.now(),
+      updatedAt = stock.updatedAt ?: Timestamp.now(),
+    )
+    stocksFlow.update { current ->
+      val idx = current.indexOfFirst { it.id == targetId }
+      val next = if (idx >= 0) {
+        current.mapIndexed { i, item -> if (i == idx) saved else item }
+      } else {
+        current + saved
+      }
+      next.sortedBy { it.quantity - it.minThreshold }
+    }
+  }
+
   override suspend fun saveProduct(product: Product): Result<String> {
     val isUpdate = product.id.isNotBlank() && productsFlow.value.any { it.id == product.id }
     val targetId = if (product.id.isNotBlank()) product.id else "local_prd_${UUID.randomUUID().toString().take(8)}"

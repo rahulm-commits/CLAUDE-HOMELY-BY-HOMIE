@@ -5,6 +5,8 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.core.content.FileProvider
 import com.example.data.model.DeliveryRoute
+import com.example.data.model.HubCatalog
+import com.example.data.model.HubProfile
 import com.example.data.model.OrderRecord
 import com.example.data.model.OrderStatus
 import com.example.data.model.PaymentDirection
@@ -126,6 +128,7 @@ class DmcBackupEngine(private val context: Context) {
           },
         )
         put("totalRecords", filteredSnapshot.totalRecords())
+        put("hubs", encodeHubsJson(snapshot.hubs))
         put("data", dataObj)
       }
       rawContent = envelope.toString(2)
@@ -324,6 +327,7 @@ class DmcBackupEngine(private val context: Context) {
         exportedAtIso = root.optString("createdAt", root.optString("exportedAt", "")),
         userId = root.optString("userId", ""),
         sourceLabel = sourceLabel,
+        hubs = decodeHubsJson(root.optJSONArray("hubs")),
       )
       ParsedBackupResult(
         snapshot = snapshot,
@@ -430,6 +434,7 @@ class DmcBackupEngine(private val context: Context) {
             put(
               JSONObject().apply {
                 put("id", r.id)
+                put("hubId", HubCatalog.normalizeHubId(r.hubId))
                 put("name", r.name)
                 put("vehicle", r.vehicle)
                 put("maxCrates", r.maxCrates)
@@ -455,6 +460,7 @@ class DmcBackupEngine(private val context: Context) {
               JSONObject().apply {
                 put("id", s.id)
                 put("userId", s.userId)
+                put("hubId", HubCatalog.normalizeHubId(s.hubId))
                 put("shopCode", s.shopCode)
                 put("name", s.name)
                 put("ownerName", s.ownerName)
@@ -491,6 +497,7 @@ class DmcBackupEngine(private val context: Context) {
               JSONObject().apply {
                 put("id", o.id)
                 put("userId", o.userId)
+                put("hubId", HubCatalog.normalizeHubId(o.hubId))
                 put("orderCode", o.orderCode)
                 put("shopId", o.shopId)
                 put("shopCode", o.shopCode)
@@ -517,6 +524,7 @@ class DmcBackupEngine(private val context: Context) {
               JSONObject().apply {
                 put("id", st.id)
                 put("userId", st.userId)
+                put("hubId", HubCatalog.normalizeHubId(st.hubId))
                 put("productCode", st.productCode)
                 put("productName", st.productName)
                 put("packSize", st.packSize)
@@ -539,6 +547,7 @@ class DmcBackupEngine(private val context: Context) {
               JSONObject().apply {
                 put("id", p.id)
                 put("userId", p.userId)
+                put("hubId", HubCatalog.normalizeHubId(p.hubId))
                 put("productCode", p.productCode)
                 put("sku", p.sku)
                 put("barcode", p.barcode)
@@ -575,6 +584,7 @@ class DmcBackupEngine(private val context: Context) {
               JSONObject().apply {
                 put("id", pay.id)
                 put("userId", pay.userId)
+                put("hubId", HubCatalog.normalizeHubId(pay.hubId))
                 put("receiptCode", pay.receiptCode)
                 put("direction", pay.direction)
                 put("partyId", pay.partyId)
@@ -604,6 +614,7 @@ class DmcBackupEngine(private val context: Context) {
               JSONObject().apply {
                 put("id", b.id)
                 put("userId", b.userId)
+                put("hubId", HubCatalog.normalizeHubId(b.hubId))
                 put("supplierCode", b.supplierCode)
                 put("supplierName", b.supplierName)
                 put("contactPerson", b.contactPerson)
@@ -632,6 +643,7 @@ class DmcBackupEngine(private val context: Context) {
               JSONObject().apply {
                 put("id", s.id)
                 put("userId", s.userId)
+                put("hubId", HubCatalog.normalizeHubId(s.hubId))
                 put("supplierCode", s.supplierCode)
                 put("name", s.name)
                 put("category", s.category)
@@ -670,6 +682,7 @@ class DmcBackupEngine(private val context: Context) {
     exportedAtIso: String,
     userId: String,
     sourceLabel: String,
+    hubs: List<HubProfile> = emptyList(),
   ): DmcDatasetSnapshot {
     val updatedMap = mutableMapOf<String, Long>()
     fun recordTs(type: DmcEntityType, id: String, ts: Long) {
@@ -705,6 +718,7 @@ class DmcBackupEngine(private val context: Context) {
             colorIndex = o.optInt("colorIndex", 0),
             isActive = o.optBoolean("isActive", true),
             stopOrderIds = stops,
+            hubId = HubCatalog.normalizeHubId(o.optString("hubId", "")),
           )
         )
       }
@@ -723,6 +737,7 @@ class DmcBackupEngine(private val context: Context) {
           Shop(
             id = id,
             userId = o.optString("userId", userId),
+            hubId = HubCatalog.normalizeHubId(o.optString("hubId", "")),
             shopCode = o.optString("shopCode", ""),
             name = o.optString("name", ""),
             ownerName = o.optString("ownerName", ""),
@@ -763,6 +778,7 @@ class DmcBackupEngine(private val context: Context) {
           OrderRecord(
             id = id,
             userId = o.optString("userId", userId),
+            hubId = HubCatalog.normalizeHubId(o.optString("hubId", "")),
             orderCode = o.optString("orderCode", ""),
             shopId = o.optString("shopId", ""),
             shopCode = o.optString("shopCode", ""),
@@ -793,6 +809,7 @@ class DmcBackupEngine(private val context: Context) {
           StockItem(
             id = id,
             userId = o.optString("userId", userId),
+            hubId = HubCatalog.normalizeHubId(o.optString("hubId", "")),
             productCode = o.optString("productCode", ""),
             productName = o.optString("productName", ""),
             packSize = o.optString("packSize", ""),
@@ -819,6 +836,7 @@ class DmcBackupEngine(private val context: Context) {
           Product(
             id = id,
             userId = o.optString("userId", userId),
+            hubId = HubCatalog.normalizeHubId(o.optString("hubId", "")),
             productCode = o.optString("productCode", ""),
             sku = o.optString("sku", ""),
             barcode = o.optString("barcode", ""),
@@ -859,6 +877,7 @@ class DmcBackupEngine(private val context: Context) {
           PaymentTransaction(
             id = id,
             userId = o.optString("userId", userId),
+            hubId = HubCatalog.normalizeHubId(o.optString("hubId", "")),
             receiptCode = o.optString("receiptCode", ""),
             direction = o.optString("direction", PaymentDirection.COLLECT),
             partyId = o.optString("partyId", ""),
@@ -892,6 +911,7 @@ class DmcBackupEngine(private val context: Context) {
           SupplierBill(
             id = id,
             userId = o.optString("userId", userId),
+            hubId = HubCatalog.normalizeHubId(o.optString("hubId", "")),
             supplierCode = o.optString("supplierCode", ""),
             supplierName = o.optString("supplierName", ""),
             contactPerson = o.optString("contactPerson", ""),
@@ -924,6 +944,7 @@ class DmcBackupEngine(private val context: Context) {
           Supplier(
             id = id,
             userId = o.optString("userId", userId),
+            hubId = HubCatalog.normalizeHubId(o.optString("hubId", "")),
             supplierCode = o.optString("supplierCode", ""),
             name = o.optString("name", ""),
             category = o.optString("category", ""),
@@ -967,6 +988,7 @@ class DmcBackupEngine(private val context: Context) {
       supplierBills = supplierBills,
       suppliers = suppliers,
       updatedAtMillisByKey = updatedMap,
+      hubs = hubs,
     )
   }
 
@@ -1033,6 +1055,57 @@ class DmcBackupEngine(private val context: Context) {
   }
 
   companion object {
+    fun encodeHubsJson(hubs: List<HubProfile>): JSONArray = JSONArray().apply {
+      hubs.distinctBy { HubCatalog.normalizeHubId(it.id) }.forEach { hub ->
+        val cleanId = HubCatalog.normalizeHubId(hub.id)
+        put(
+          JSONObject().apply {
+            put("id", cleanId)
+            put("name", hub.name)
+            put("code", hub.code)
+            put("city", hub.city)
+            put("state", hub.state)
+            put("address", hub.address)
+            put("latitude", hub.latitude)
+            put("longitude", hub.longitude)
+            put("isDefault", cleanId == HubCatalog.DEFAULT_HUB_ID)
+            put("updatedAtMillis", hub.updatedAtMillis)
+          }
+        )
+      }
+    }
+
+    fun decodeHubsJson(arr: JSONArray?): List<HubProfile> {
+      if (arr == null) return emptyList()
+      return buildList {
+        for (i in 0 until arr.length()) {
+          val obj = arr.optJSONObject(i) ?: continue
+          val rawId = obj.optString("id", "").trim()
+          if (rawId.isBlank()) continue
+          val id = HubCatalog.normalizeHubId(rawId)
+          add(
+            HubProfile(
+              id = id,
+              name = obj.optString("name", id).trim().ifBlank { id },
+              code = obj.optString("code", HubCatalog.DEFAULT_HUB_CODE).trim(),
+              city = obj.optString("city", "").trim(),
+              state = obj.optString("state", "").trim(),
+              address = obj.optString("address", "").trim(),
+              latitude = obj.optDouble("latitude", HubCatalog.DEFAULT_HUB_LAT),
+              longitude = obj.optDouble("longitude", HubCatalog.DEFAULT_HUB_LNG),
+              isDefault = when (val raw = obj.opt("isDefault")) {
+                is Boolean -> raw
+                is Number -> raw.toInt() != 0
+                is String -> raw.equals("true", ignoreCase = true) || raw == "1"
+                else -> id == HubCatalog.DEFAULT_HUB_ID
+              },
+              updatedAtMillis = obj.optLong("updatedAtMillis", 0L),
+            )
+          )
+        }
+      }
+    }
+
     fun computeDataChecksumSha256(dataObj: JSONObject): String {
       val canonical = toCanonicalJsonString(dataObj)
       return sha256Hex(canonical.toByteArray(Charsets.UTF_8))

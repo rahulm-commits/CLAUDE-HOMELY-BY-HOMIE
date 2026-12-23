@@ -218,7 +218,11 @@ fun DmcRecoveryTab(
         ) {
           Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(lastResult.message, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
-            if (lastResult.cloudSyncWarning.isNotBlank()) {
+            if (lastResult.failedDetails.isNotEmpty()) {
+              lastResult.failedDetails.forEach { detail ->
+                Text("• $detail", style = MaterialTheme.typography.labelSmall)
+              }
+            } else if (lastResult.cloudSyncWarning.isNotBlank()) {
               Text("Notes: ${lastResult.cloudSyncWarning}", style = MaterialTheme.typography.labelSmall)
             }
           }

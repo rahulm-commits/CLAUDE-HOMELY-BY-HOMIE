@@ -1076,6 +1076,90 @@ class HomelyRepository(
     }
   }
 
+  suspend fun getStocksOnce(userId: String): Result<List<StockItem>> {
+    val path = "users/$userId/stocks"
+    return try {
+      val snapshot = db.collection("users").document(userId).collection("stocks").get().await()
+      val items = snapshot.documents.mapNotNull { doc ->
+        doc.toObject(StockItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
+      }
+      Result.success(items)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.LIST, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun upsertStockWithAck(
+    stock: StockItem,
+    isUpdate: Boolean,
+    awaitServerAck: Boolean = true,
+  ): Result<Unit> {
+    var pathForLog = "users/unknown/stocks/${stock.id}"
+    val waitMs = if (awaitServerAck) SERVER_ACK_TIMEOUT_MS else OFFLINE_WRITE_GRACE_MS
+    return try {
+      val uid = requireUserId()
+      val safeId = sanitizeDocId(stock.id.ifBlank { stock.productCode })
+      if (safeId.isBlank()) return Result.failure(IllegalArgumentException("Invalid stock ID"))
+      val docRef = db.collection("users").document(uid).collection("stocks").document(safeId)
+      pathForLog = docRef.path
+      val cleanHubId = HubCatalog.normalizeHubId(stock.hubId)
+      val safeQty = stock.quantity.coerceIn(0, 1000000)
+      val safeThreshold = stock.minThreshold.coerceIn(0, 100000)
+      val safeUnitPrice = stock.unitPrice.coerceAtLeast(0.0)
+      val createMap = mapOf(
+        "userId" to uid,
+        "hubId" to cleanHubId,
+        "productCode" to stock.productCode.trim().ifBlank { "STK-001" }.take(32),
+        "productName" to stock.productName.trim().ifBlank { "Stock Item" }.take(100),
+        "packSize" to stock.packSize.trim().ifBlank { "100g" }.take(32),
+        "category" to stock.category.trim().ifBlank { "Snacks" }.take(64),
+        "quantity" to safeQty,
+        "minThreshold" to safeThreshold,
+        "unitPrice" to safeUnitPrice,
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp(),
+      )
+      if (isUpdate) {
+        try {
+          val updateMap = mapOf(
+            "hubId" to cleanHubId,
+            "quantity" to safeQty,
+            "minThreshold" to safeThreshold,
+            "unitPrice" to safeUnitPrice,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+          val acked = withTimeoutOrNull(waitMs) {
+            docRef.update(updateMap).await()
+            true
+          } ?: false
+          if (awaitServerAck && !acked) {
+            return Result.failure(IllegalStateException("Timed out waiting for Global Cloud server"))
+          }
+          return Result.success(Unit)
+        } catch (e: FirebaseFirestoreException) {
+          if (e.code != FirebaseFirestoreException.Code.NOT_FOUND) throw e
+        }
+      }
+      val acked = withTimeoutOrNull(waitMs) {
+        docRef.set(createMap).await()
+        true
+      } ?: false
+      if (awaitServerAck && !acked) {
+        return Result.failure(IllegalStateException("Timed out waiting for Global Cloud server"))
+      }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, if (isUpdate) OperationType.UPDATE else OperationType.CREATE, pathForLog)
+      Result.failure(e)
+    }
+  }
+
   suspend fun getShopsOnce(userId: String): Result<List<Shop>> {
     val path = "users/$userId/shops"
     return try {
@@ -1886,6 +1970,10 @@ class HomelyRepository(
       if (!existingShops.isEmpty) {
         return Result.success(Unit)
       }
+      val existingRoutes = withTimeoutOrNull(SERVER_ACK_TIMEOUT_MS) {
+        userRef.collection("routes").get().await()
+      } ?: return Result.failure(IllegalStateException("Timed out checking Cloud starter routes"))
+      val existingRouteIds = existingRoutes.documents.map { it.id }.toSet()
 
       val today = todayString()
       val yesterday = daysAgoString(1)
@@ -2251,10 +2339,12 @@ class HomelyRepository(
         batch.set(doc, supplierPayloadMap(uid, sup, today))
       }
 
-      RoutesCatalog.starterRoutes.forEach { route ->
-        val doc = userRef.collection("routes").document(route.id)
-        batch.set(doc, routePayloadMap(uid, route, includeCreatedAt = true))
-      }
+      RoutesCatalog.starterRoutes
+        .filter { it.id !in existingRouteIds }
+        .forEach { route ->
+          val doc = userRef.collection("routes").document(route.id)
+          batch.set(doc, routePayloadMap(uid, route, includeCreatedAt = true))
+        }
 
       batch.commit().await()
       Result.success(Unit)

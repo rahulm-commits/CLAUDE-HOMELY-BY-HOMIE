@@ -175,7 +175,14 @@ fun onGoogleSignInClicked(
       }
     } catch (e: GetCredentialCancellationException) {
       Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-      onAuthCancelled()
+      val rawMessage = e.message ?: e.errorMessage?.toString().orEmpty()
+      if (rawMessage.contains("[16]") || rawMessage.contains("reauth", ignoreCase = true)) {
+        onAuthError(
+          "Google could not verify this build of the app. Its signing key (SHA-1) is not registered in Firebase. Install the AI Studio build, or add this computer's debug SHA-1 to Firebase."
+        )
+      } else {
+        onAuthCancelled()
+      }
     } catch (e: NoCredentialException) {
       Log.w("Auth", "No Google account available for Credential Manager: ${e.message}", e)
       onAuthError("No Google account found on this device. Add a Google account in device Settings or use Skip Login.")
@@ -361,7 +368,7 @@ fun AuthScreen(
             scope = scope,
             onAuthCancelled = {
               isLoading = false
-              errorMessage = "Google Sign-In was cancelled or dismissed. Ensure a Google account is signed in on this device/emulator and tap Sign in with Google again, or use Skip Login (Test Mode) + Laptop Server."
+              errorMessage = "Sign-in cancelled. Tap Sign in with Google to try again."
             },
             priorAutoSignInJob = autoSignInJob,
           )

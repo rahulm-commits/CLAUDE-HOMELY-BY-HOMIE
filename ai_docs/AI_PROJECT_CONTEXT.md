@@ -24,3 +24,13 @@ Read this file first before making any future edits to the **Homely by Homie** c
 1. Run `compile_applet` (only after closing any manual `gradle` task).
 2. Run unit & Robolectric tests (`DataManagementCentreTest`, `OfflineQueueAndLaptopSyncTest`, `RoomOfflineFirestoreCacheTest`, `TransportNavigationTest`, `RoutePlanningTest`, `OrderPickCallEditDeleteAndDeliveryTest`).
 3. If editing Python server code, verify syntax via `python3 -m py_compile laptop_server/server.py laptop_server/dmc_extension.py`.
+
+## 4. Rules for future AI edits
+- **Keep core identity & config intact:** Never change the package name / `applicationId` (`com.aistudio.homelybyhomie.wcgnst`), `signingConfigs`, `app/google-services.json`, or the Firestore database id (`ai-studio-android-homelyby-d32f2129-8d85-4600-95b3-a2c453c0c284` in `firebase_applet_config.xml` and `firebase.json`).
+- **Never add made-up amounts to totals:** Dashboard metrics, sales, order counts, and receivable/payable balances must come strictly from real records (`0` when empty). Do not add placeholder numbers, multipliers, or fallback estimates.
+- **Never hide cloud errors:** Surface failures from Firestore reads, writes, and starter-data seeding as a short plain `"Cloud error: <reason>"` message (without emails, user IDs, or raw JSON), keep offline behavior separate when offline, and clear the error on the next successful cloud read or write.
+- **Version Room database changes properly:** `HomelyDatabase` is currently at version `10`. Whenever any Room table or column changes, raise the database version and add a proper `Migration`.
+- **Keep each user's unsynced records separate:** Always filter pending queue reads, pushes, and remaining counts by `belongsToActiveUser(entity.userId, currentUserId)` so one account never pushes or deletes another account's offline records.
+- **Update `firestore.rules` and save payloads together:** Keep every field name, type, optional key, and immutable field (`createdAt`, `userId`) synchronized between `firestore.rules` and repository payloads; never overwrite existing documents with a new `createdAt` server timestamp.
+- **Never write passwords or API keys in the project:** Do not commit or hardcode secrets, tokens, or passwords in source files, docs, or configs (keep `server_password.txt` gitignored and use the Secrets panel / DataStore).
+- **Run the build and tests after every change:** Build the app and run the unit test suite (excluding `HomelyRepositoryRuleTest` when the Firebase emulator is not running) after every edit.

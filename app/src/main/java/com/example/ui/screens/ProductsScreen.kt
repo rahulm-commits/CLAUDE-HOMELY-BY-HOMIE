@@ -82,6 +82,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -100,6 +101,7 @@ import com.example.ui.components.QuickStockAdjustDialog
 import com.example.ui.components.StandardCompactSearchBar
 import com.example.ui.components.StandardEmptyStateCard
 import com.example.ui.components.StandardFilterChip
+import com.example.ui.components.isNetworkAvailable
 import com.example.ui.components.rememberThumbnailImageRequest
 import com.example.ui.theme.semanticColors
 
@@ -129,8 +131,11 @@ fun ProductsScreen(
   onUpdateProductStock: (productId: String, newQuantity: Int, productName: String) -> Unit,
   activeHubName: String = HubCatalog.DEFAULT_HUB_NAME,
   onOpenHubSwitcher: () -> Unit = {},
+  cloudError: String? = null,
   modifier: Modifier = Modifier,
 ) {
+  val context = LocalContext.current
+  val isOnline = remember(context) { isNetworkAvailable(context) }
   var searchQuery by remember { mutableStateOf("") }
   var selectedTab by remember { mutableStateOf(ProductStatusTab.ALL) }
   var selectedCategory by remember { mutableStateOf("All Categories") }
@@ -237,37 +242,39 @@ fun ProductsScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
           ) {
+            val showCloudError = isOnline && !cloudError.isNullOrBlank()
             Row(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(5.dp),
               modifier = Modifier
+                .weight(1f)
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onOpenSyncServers)
                 .padding(horizontal = 4.dp, vertical = 4.dp),
             ) {
               Icon(
-                imageVector = if (offlinePendingCount > 0) Icons.Rounded.CloudOff else Icons.Rounded.CloudDone,
+                imageVector = if (offlinePendingCount > 0 || showCloudError) Icons.Rounded.CloudOff else Icons.Rounded.CloudDone,
                 contentDescription = null,
-                tint = if (offlinePendingCount > 0) {
-                  MaterialTheme.semanticColors.warning
-                } else {
-                  MaterialTheme.semanticColors.success
+                tint = when {
+                  showCloudError -> MaterialTheme.semanticColors.danger
+                  offlinePendingCount > 0 -> MaterialTheme.semanticColors.warning
+                  else -> MaterialTheme.semanticColors.success
                 },
                 modifier = Modifier.size(14.dp),
               )
               Text(
-                text = if (offlinePendingCount > 0) {
-                  "$offlinePendingCount pending sync • $totalCount SKUs"
-                } else {
-                  "$totalCount SKUs • Live Synced"
+                text = when {
+                  showCloudError -> "Cloud error: $cloudError • $totalCount SKUs"
+                  offlinePendingCount > 0 -> "$offlinePendingCount pending sync • $totalCount SKUs"
+                  else -> "$totalCount SKUs • Live Synced"
                 },
                 style = MaterialTheme.typography.labelMedium,
-                color = if (offlinePendingCount > 0) {
-                  MaterialTheme.semanticColors.warning
-                } else {
-                  MaterialTheme.colorScheme.onSurfaceVariant
+                color = when {
+                  showCloudError -> MaterialTheme.semanticColors.danger
+                  offlinePendingCount > 0 -> MaterialTheme.semanticColors.warning
+                  else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
               )
             }

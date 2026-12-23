@@ -118,6 +118,7 @@ fun SyncServerScreen(
   isOnline: Boolean,
   isSyncing: Boolean,
   laptopHealth: LaptopHealthInfo?,
+  cloudError: String? = null,
   onSignInWithGoogle: () -> Unit = {},
   onSaveSettings: (
     globalSyncEnabled: Boolean,
@@ -299,15 +300,28 @@ fun SyncServerScreen(
                   fontWeight = FontWeight.Bold,
                 )
               }
+              val showCloudError = isOnline && !cloudError.isNullOrBlank()
               Surface(
-                color = if (totalAwaitingUpload > 0) MaterialTheme.semanticColors.warningContainer else MaterialTheme.semanticColors.successContainer,
+                color = when {
+                  showCloudError -> MaterialTheme.semanticColors.dangerContainer
+                  totalAwaitingUpload > 0 -> MaterialTheme.semanticColors.warningContainer
+                  else -> MaterialTheme.semanticColors.successContainer
+                },
                 shape = RoundedCornerShape(999.dp),
               ) {
                 Text(
-                  text = if (totalAwaitingUpload > 0) "$totalAwaitingUpload Waiting Sync" else "All Synced",
+                  text = when {
+                    showCloudError -> "Cloud error: $cloudError"
+                    totalAwaitingUpload > 0 -> "$totalAwaitingUpload Waiting Sync"
+                    else -> "All Synced"
+                  },
                   style = MaterialTheme.typography.labelSmall,
                   fontWeight = FontWeight.SemiBold,
-                  color = if (totalAwaitingUpload > 0) MaterialTheme.semanticColors.warning else MaterialTheme.semanticColors.success,
+                  color = when {
+                    showCloudError -> MaterialTheme.semanticColors.danger
+                    totalAwaitingUpload > 0 -> MaterialTheme.semanticColors.warning
+                    else -> MaterialTheme.semanticColors.success
+                  },
                   modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                 )
               }
@@ -409,7 +423,14 @@ fun SyncServerScreen(
               )
             }
 
-            if (settings.lastSyncAtMillis > 0L) {
+            if (isOnline && !cloudError.isNullOrBlank()) {
+              Text(
+                text = "Cloud error: $cloudError",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.semanticColors.danger,
+              )
+            } else if (settings.lastSyncAtMillis > 0L) {
               val ts = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
                 .format(Date(settings.lastSyncAtMillis))
               Text(
@@ -465,15 +486,17 @@ fun SyncServerScreen(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                   )
+                  val showGlobalCloudError = isOnline && globalEnabled && !cloudError.isNullOrBlank()
                   Text(
                     text = when {
                       !globalEnabled -> "Paused by user"
                       isLocalTestMode -> "Sign in with Google required for Cloud sync (Laptop LAN works without login)"
+                      showGlobalCloudError -> "Cloud error: $cloudError"
                       isOnline && globalEnabled -> "Online & Active"
                       else -> "No Internet — queued locally until online"
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (showGlobalCloudError) MaterialTheme.semanticColors.danger else MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 }
               }
@@ -896,8 +919,8 @@ fun SyncServerScreen(
             OutlinedTextField(
               value = laptopToken,
               onValueChange = { laptopToken = it },
-              label = { Text("Access Token (Optional)") },
-              placeholder = { Text("Leave blank unless set on laptop server") },
+              label = { Text("Laptop Server Password (Access Token)") },
+              placeholder = { Text("Password shown in the laptop server window") },
               singleLine = true,
               shape = RoundedCornerShape(12.dp),
               colors = OutlinedTextFieldDefaults.colors(
